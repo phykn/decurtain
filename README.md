@@ -64,6 +64,12 @@ remover = UniversalStripeRemover(
 clean = remover.process(image, iterations=500)
 ```
 
+The manual API expects real, non-empty arrays or tensors with shape `(H, W)`
+or `(N, H, W)`. Values are used directly; normalize them to `[0, 1]` when using
+the default projection. Results are PyTorch tensors on CPU.
+`process_tiled(image, tiles=2)` accepts `(H, W)` or `(1, H, W)`, batches tiles
+in row-major order, and blends their overlap into an `(H, W)` result.
+
 Mode `0` targets vertical stripes; modes `1` through `4` target the supported
 diagonal directions. Passing `directions=None` uses all five modes.
 
@@ -79,6 +85,8 @@ diagonal directions. Passing `directions=None` uses all five modes.
   protection.
 - `core/remover.py`, `solver.py`, and `operators.py` own the public manual
   facade, PDHG state updates, and tensor stencils respectively.
+- `core/tiling.py` owns tile geometry, reflection padding, row-major batches,
+  and cosine blending. It has no solver or adaptive-analysis dependencies.
 
 ## Validation Scope
 

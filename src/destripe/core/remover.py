@@ -4,9 +4,9 @@ from collections.abc import Sequence
 
 import numpy as np
 import torch
-import torch.nn.functional as F
 
 from .solver import SolveResult, solve_pdhg
+from .tiling import TileGrid
 
 
 DIRECTION_MODES = (0, 1, 2, 3, 4)
@@ -69,7 +69,7 @@ class UniversalStripeRemover:
         input_tensor = self._convert_to_tensor(x=image)
         self._validate_finite_tensor(name="image", x=input_tensor)
 
-        if input_tensor.dim() not in {2, 3}:
+        if input_tensor.dim() not in {2, 3} or 0 in input_tensor.shape:
             raise ValueError("image must have shape (H, W) or (N, H, W).")
         if min(input_tensor.shape[-2:]) < 2:
             clean = self._make_solver_bypass_result(image=input_tensor, proj=proj)
@@ -118,6 +118,8 @@ class UniversalStripeRemover:
         input_tensor = self._convert_to_tensor(x=image)
         self._validate_finite_tensor(name="image", x=input_tensor)
 
+        if 0 in input_tensor.shape:
+            raise ValueError("image must have shape (H, W) or (1, H, W).")
         if input_tensor.dim() == 2:
             image_2d = input_tensor
         elif input_tensor.dim() == 3 and input_tensor.shape[0] == 1:
@@ -140,134 +142,31 @@ class UniversalStripeRemover:
                 )
             return self._make_solver_bypass_result(image=image_2d, proj=proj)
 
-        if tiles <= 1:
-            if tile_mu_values is None:
-                return self.process(
-                    image=image_2d,
-                    iterations=iterations,
-                    proj=proj,
-                    verbose=verbose,
-                )
+        grid = TileGrid.from_image(image_2d, tiles, overlap) if tiles > 1 else None
+        if grid is None and tiles > 1 and tile_mu_values is not None:
+            raise ValueError("tile_mus cannot be applied to tiles smaller than 2x2.")
+        data = grid.batch if grid is not None else image_2d.unsqueeze(0)
 
-            tile_mu1, tile_mu2 = tile_mu_values[0]
-            return (
-                self._run_solver(
-                    data=image_2d.unsqueeze(0),
-                    iterations=iterations,
-                    proj=proj,
-                    verbose=verbose,
-                    mu1=tile_mu1,
-                    mu2=tile_mu2,
-                )
-                .clean.squeeze(0)
-                .cpu()
-            )
-
-        pad_bottom = (tiles - orig_h % tiles) % tiles
-        pad_right = (tiles - orig_w % tiles) % tiles
-        padded_h = orig_h + pad_bottom
-        padded_w = orig_w + pad_right
-        core_h, core_w = padded_h // tiles, padded_w // tiles
-        if core_h < 2 or core_w < 2:
-            if tile_mu_values is not None:
-                raise ValueError(
-                    "tile_mus cannot be applied to tiles smaller than 2x2."
-                )
-            return self.process(
-                image=image_2d,
-                iterations=iterations,
-                proj=proj,
-                verbose=verbose,
-            )
-
-        padded_image = self._pad_reflect(
-            t=image_2d,
-            pad_bottom=pad_bottom,
-            pad_right=pad_right,
-        )
-
-        overlap_pixels = min(overlap, core_h // 4, core_w // 4)
-
-        padded_image = self._pad_reflect(
-            t=padded_image,
-            pad_top=overlap_pixels,
-            pad_bottom=overlap_pixels,
-            pad_left=overlap_pixels,
-            pad_right=overlap_pixels,
-        )
-
-        tile_h, tile_w = core_h + 2 * overlap_pixels, core_w + 2 * overlap_pixels
-        indices = [(row, col) for row in range(tiles) for col in range(tiles)]
-        tiles_batch = [
-            padded_image[
-                row * core_h : row * core_h + tile_h,
-                col * core_w : col * core_w + tile_w,
-            ]
-            for row, col in indices
-        ]
-        tile_tensor = torch.stack(tensors=tiles_batch)
-
-        if verbose:
-            total_tiles = tiles * tiles
+        if verbose and grid is not None:
+            tile_h, tile_w = data.shape[-2:]
             print(
-                f"Tiling {tiles}x{tiles}: {total_tiles} tiles of "
-                f"{tile_h}x{tile_w}, overlap={overlap_pixels}"
+                f"Tiling {tiles}x{tiles}: {tiles * tiles} tiles of "
+                f"{tile_h}x{tile_w}, overlap={grid.overlap}"
             )
 
-        if tile_mu_values is None:
-            cleaned_tiles = self._run_solver(
-                data=tile_tensor,
-                iterations=iterations,
-                proj=proj,
-                verbose=verbose,
-            ).clean
-        else:
-            tile_mu1, tile_mu2 = self._make_tile_mu_tensors(
-                tile_mus=tile_mu_values,
-                ref=tile_tensor,
-            )
-            cleaned_tiles = self._run_solver(
-                data=tile_tensor,
-                iterations=iterations,
-                proj=proj,
-                verbose=verbose,
-                mu1=tile_mu1,
-                mu2=tile_mu2,
-            ).clean
-
-        blend_weight = self._make_cosine_window(
-            h=tile_h,
-            w=tile_w,
-            margin=overlap_pixels,
-        ).to(device=cleaned_tiles.device, dtype=cleaned_tiles.dtype)
-        blended_canvas = torch.zeros(
-            padded_h + 2 * overlap_pixels,
-            padded_w + 2 * overlap_pixels,
-            device=cleaned_tiles.device,
-            dtype=cleaned_tiles.dtype,
-        )
-        blend_sum = torch.zeros_like(input=blended_canvas)
-
-        for idx, (row, col) in enumerate(indices):
-            y0, x0 = row * core_h, col * core_w
-            blended_canvas[y0 : y0 + tile_h, x0 : x0 + tile_w] += (
-                cleaned_tiles[idx] * blend_weight
-            )
-            blend_sum[y0 : y0 + tile_h, x0 : x0 + tile_w] += blend_weight
-
-        blended_canvas /= blend_sum.clamp(min=1e-9)
-        return blended_canvas[
-            overlap_pixels : overlap_pixels + padded_h,
-            overlap_pixels : overlap_pixels + padded_w,
-        ][:orig_h, :orig_w].cpu()
-
-    @staticmethod
-    def _make_tile_mu_tensors(
-        tile_mus: Sequence[tuple[float, float]],
-        ref: torch.Tensor,
-    ) -> tuple[torch.Tensor, torch.Tensor]:
-        mus = torch.as_tensor(tile_mus, dtype=ref.dtype)
-        return mus[:, 0], mus[:, 1]
+        mu1 = mu2 = None
+        if tile_mu_values is not None:
+            mus = torch.as_tensor(tile_mu_values, dtype=data.dtype)
+            mu1, mu2 = mus[:, 0], mus[:, 1]
+        clean = self._run_solver(
+            data=data,
+            iterations=iterations,
+            proj=proj,
+            verbose=verbose,
+            mu1=mu1,
+            mu2=mu2,
+        ).clean
+        return (grid.merge(clean) if grid is not None else clean.squeeze(0)).cpu()
 
     @staticmethod
     def _validate_tile_mus(
@@ -412,6 +311,8 @@ class UniversalStripeRemover:
     def _convert_to_tensor(
         x: torch.Tensor | np.ndarray,
     ) -> torch.Tensor:
+        if isinstance(x, np.ndarray) and any(stride < 0 for stride in x.strides):
+            x = x.copy()
         if not isinstance(x, torch.Tensor):
             x = torch.as_tensor(data=x)
         if x.is_complex():
@@ -419,36 +320,3 @@ class UniversalStripeRemover:
         if x.is_floating_point():
             return x
         return x.to(dtype=torch.float32)
-
-    @staticmethod
-    def _pad_reflect(
-        t: torch.Tensor,
-        pad_top: int = 0,
-        pad_bottom: int = 0,
-        pad_left: int = 0,
-        pad_right: int = 0,
-    ) -> torch.Tensor:
-        if pad_top == 0 and pad_bottom == 0 and pad_left == 0 and pad_right == 0:
-            return t
-        return F.pad(
-            input=t.unsqueeze(0),
-            pad=(pad_left, pad_right, pad_top, pad_bottom),
-            mode="reflect",
-        ).squeeze(0)
-
-    @staticmethod
-    def _make_cosine_window(
-        h: int,
-        w: int,
-        margin: int,
-    ) -> torch.Tensor:
-        win = torch.ones(h, w)
-        if margin > 0:
-            ramp = (
-                1 - torch.cos(input=torch.linspace(start=0, end=math.pi, steps=margin))
-            ) / 2
-            win[:margin, :] *= ramp[:, None]
-            win[-margin:, :] *= ramp.flip(dims=(0,))[:, None]
-            win[:, :margin] *= ramp[None, :]
-            win[:, -margin:] *= ramp.flip(dims=(0,))[None, :]
-        return win

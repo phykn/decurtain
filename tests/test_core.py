@@ -119,6 +119,36 @@ class TestConfiguration:
 
 
 class TestProcess:
+    @pytest.mark.parametrize("method", ("process", "process_tiled"))
+    @pytest.mark.parametrize("shape", ((0, 8), (8, 0), (1, 0, 8), (0, 8, 8)))
+    def test_empty_image_is_rejected(
+        self,
+        remover: UniversalStripeRemover,
+        method: str,
+        shape: tuple[int, ...],
+    ) -> None:
+        with pytest.raises(ValueError, match="shape"):
+            getattr(remover, method)(np.empty(shape), iterations=1)
+
+    @pytest.mark.parametrize("method", ("process", "process_tiled"))
+    @pytest.mark.parametrize("axis", (0, 1))
+    def test_flipped_numpy_input_matches_contiguous_copy(
+        self,
+        remover: UniversalStripeRemover,
+        method: str,
+        axis: int,
+    ) -> None:
+        image = np.flip(np.random.default_rng(70).random((13, 17)), axis=axis)
+        original = image.copy()
+        process = getattr(remover, method)
+        kwargs = {"tiles": 2, "overlap": 2} if method == "process_tiled" else {}
+
+        result = process(image, iterations=7, **kwargs)
+        expected = process(original, iterations=7, **kwargs)
+
+        torch.testing.assert_close(result, expected, rtol=0, atol=0)
+        np.testing.assert_array_equal(image, original)
+
     def test_grayscale_2d(self, remover: UniversalStripeRemover) -> None:
         img = torch.rand(32, 32)
         result = remover.process(image=img, iterations=10, proj=True)
@@ -244,6 +274,64 @@ class TestProcess:
 
 
 class TestProcessTiled:
+    @pytest.mark.parametrize("dtype", (torch.float32, torch.float64))
+    @pytest.mark.parametrize(
+        ("shape", "tiles", "overlap"),
+        (
+            ((13, 17), 2, 0),
+            ((13, 17), 2, 1),
+            ((13, 17), 2, 4),
+            ((9, 11), 4, 10_000),
+            ((3, 8), 4, 0),
+        ),
+    )
+    def test_tiling_preserves_identity_solver_output(
+        self,
+        remover: UniversalStripeRemover,
+        monkeypatch: pytest.MonkeyPatch,
+        dtype: torch.dtype,
+        shape: tuple[int, int],
+        tiles: int,
+        overlap: int,
+    ) -> None:
+        def identity_solve(**kwargs: object) -> SolveResult:
+            data = kwargs["data"]
+            assert isinstance(data, torch.Tensor)
+            return SolveResult(clean=data.clone(), iterations=1)
+
+        monkeypatch.setattr(remover, "_run_solver", identity_solve)
+        image = torch.from_numpy(np.random.default_rng(83).random(shape)).to(dtype)
+        original = image.clone()
+
+        result = remover.process_tiled(image, tiles, iterations=1, overlap=overlap)
+
+        assert result.dtype == image.dtype
+        assert result.device.type == "cpu"
+        torch.testing.assert_close(result, image)
+        torch.testing.assert_close(image, original, rtol=0, atol=0)
+
+    def test_tile_weights_follow_row_major_order_in_merged_output(
+        self,
+        remover: UniversalStripeRemover,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        def weighted_solve(**kwargs: object) -> SolveResult:
+            data, mu1 = kwargs["data"], kwargs["mu1"]
+            assert isinstance(data, torch.Tensor)
+            assert isinstance(mu1, torch.Tensor)
+            return SolveResult(clean=mu1[:, None, None].expand_as(data), iterations=1)
+
+        monkeypatch.setattr(remover, "_run_solver", weighted_solve)
+        result = remover.process_tiled(
+            torch.zeros(5, 7), tiles=2, iterations=1, overlap=0,
+            tile_mus=[(0.1, 0.01), (0.2, 0.01), (0.3, 0.01), (0.4, 0.01)],
+        )
+        expected = torch.tensor(
+            [[0.1] * 4 + [0.2] * 3] * 3 + [[0.3] * 4 + [0.4] * 3] * 2
+        )
+
+        torch.testing.assert_close(result, expected, rtol=0, atol=0)
+
     def test_tiles_1_fallback(self, remover: UniversalStripeRemover) -> None:
         img = torch.rand(32, 32)
         result = remover.process_tiled(image=img, tiles=1, iterations=10)

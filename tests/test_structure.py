@@ -66,17 +66,22 @@ def test_adaptive_modules_have_distinct_analysis_profile_and_structure_owners() 
     assert "from .structure import" not in profiles
 
 
-def test_core_dependency_direction_is_remover_to_solver_to_operators() -> None:
+def test_core_keeps_solver_and_tiling_responsibilities_separate() -> None:
     core = ROOT / "core"
     remover = (core / "remover.py").read_text(encoding="utf-8")
     solver = (core / "solver.py").read_text(encoding="utf-8")
     operators = (core / "operators.py").read_text(encoding="utf-8")
+    tiling = (core / "tiling.py").read_text(encoding="utf-8")
 
     assert "from .solver import SolveResult, solve_pdhg" in remover
+    assert "from .tiling import TileGrid" in remover
     assert "from .operators import" in solver
     assert "remover" not in solver
+    assert "tiling" not in solver
     assert "solver" not in operators
-    assert "automatic" not in remover + solver + operators
+    assert "solver" not in tiling
+    assert "remover" not in tiling
+    assert "automatic" not in remover + solver + operators + tiling
 
 
 def test_preprocess_helpers_keep_shape_and_resize_contracts() -> None:

@@ -44,8 +44,9 @@ def test_final_output_preserves_clean_text_and_texture(
 ) -> None:
     rows, cols = np.indices((96, 128))
     if scene == "text":
-        target = np.full((96, 128), 0.35)
-        cv2.putText(target, "TEST", (7, 55), cv2.FONT_HERSHEY_SIMPLEX, 1, 0.65, 2)
+        mask = np.zeros((96, 128), dtype=np.uint8)
+        cv2.putText(mask, "TEST", (7, 55), cv2.FONT_HERSHEY_SIMPLEX, 1, 1, 2)
+        target = np.where(mask, 0.65, 0.35)
     else:
         target = 0.4 + 0.06 * np.sin(2 * np.pi * rows / 15) * np.sin(
             2 * np.pi * cols / 19
