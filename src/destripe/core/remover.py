@@ -66,8 +66,7 @@ class UniversalStripeRemover:
     ) -> SolveResult:
         self._validate_solver_params(iterations=iterations)
 
-        input_tensor = self._convert_to_tensor(x=image)
-        self._validate_finite_tensor(name="image", x=input_tensor)
+        input_tensor = self._prepare_image(image)
 
         if input_tensor.dim() not in {2, 3} or 0 in input_tensor.shape:
             raise ValueError("image must have shape (H, W) or (N, H, W).")
@@ -115,8 +114,7 @@ class UniversalStripeRemover:
         self._validate_solver_params(iterations=iterations)
         self._validate_tiling_params(tiles=tiles, overlap=overlap)
 
-        input_tensor = self._convert_to_tensor(x=image)
-        self._validate_finite_tensor(name="image", x=input_tensor)
+        input_tensor = self._prepare_image(image)
 
         if 0 in input_tensor.shape:
             raise ValueError("image must have shape (H, W) or (1, H, W).")
@@ -303,20 +301,17 @@ class UniversalStripeRemover:
         return values
 
     @staticmethod
-    def _validate_finite_tensor(name: str, x: torch.Tensor) -> None:
-        if not torch.isfinite(x).all():
-            raise ValueError(f"{name} must not contain NaN or Inf values.")
-
-    @staticmethod
-    def _convert_to_tensor(
-        x: torch.Tensor | np.ndarray,
-    ) -> torch.Tensor:
-        if isinstance(x, np.ndarray) and any(stride < 0 for stride in x.strides):
-            x = x.copy()
-        if not isinstance(x, torch.Tensor):
-            x = torch.as_tensor(data=x)
-        if x.is_complex():
+    def _prepare_image(image: torch.Tensor | np.ndarray) -> torch.Tensor:
+        if isinstance(image, np.ndarray):
+            if not image.dtype.isnative:
+                image = image.astype(image.dtype.newbyteorder("="))
+            elif any(stride < 0 for stride in image.strides):
+                image = image.copy()
+        tensor = image if isinstance(image, torch.Tensor) else torch.as_tensor(image)
+        if tensor.is_complex():
             raise ValueError("image must contain real values.")
-        if x.is_floating_point():
-            return x
-        return x.to(dtype=torch.float32)
+        if not tensor.is_floating_point():
+            tensor = tensor.to(dtype=torch.float32)
+        if not torch.isfinite(tensor).all():
+            raise ValueError("image must not contain NaN or Inf values.")
+        return tensor

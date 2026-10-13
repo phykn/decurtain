@@ -66,7 +66,10 @@ clean = remover.process(image, iterations=500)
 
 The manual API expects real, non-empty arrays or tensors with shape `(H, W)`
 or `(N, H, W)`. Values are used directly; normalize them to `[0, 1]` when using
-the default projection. Results are PyTorch tensors on CPU.
+the default projection. Results are PyTorch tensors on CPU. Floating input
+precision is preserved; integer inputs are converted to `float32`. NumPy
+views with negative strides and arrays with non-native byte order are accepted
+without modifying the input.
 `process_tiled(image, tiles=2)` accepts `(H, W)` or `(1, H, W)`, batches tiles
 in row-major order, and blends their overlap into an `(H, W)` result.
 
@@ -83,8 +86,10 @@ diagonal directions. Passing `directions=None` uses all five modes.
 - `adaptive/analysis.py`, `profiles.py`, and `structure.py` separately own
   high-pass analysis, directional profile statistics, and sparse scene
   protection.
-- `core/remover.py`, `solver.py`, and `operators.py` own the public manual
-  facade, PDHG state updates, and tensor stencils respectively.
+- `core/remover.py` owns the public manual facade and shared image validation
+  and tensor preparation. `solver.py` moves the prepared floating batch to the
+  computation device and owns PDHG state updates; `operators.py` owns tensor
+  stencils.
 - `core/tiling.py` owns tile geometry, reflection padding, row-major batches,
   and cosine blending. It has no solver or adaptive-analysis dependencies.
 

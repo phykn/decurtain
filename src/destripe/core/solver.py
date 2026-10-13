@@ -24,10 +24,7 @@ def solve_pdhg(
     proj: bool,
     verbose: bool,
 ) -> SolveResult:
-    if data.is_floating_point():
-        data = data.to(device=device)
-    else:
-        data = data.to(device=device, dtype=torch.float32)
+    data = data.to(device=device)
 
     # Dual variables are sigma-scaled, so primal updates fold in tau*sigma.
     step_size = tau * sigma
