@@ -1,4 +1,4 @@
-# destripe
+# decurtain
 
 An automatic adaptive PDHG pipeline removes stripe noise from NumPy images.
 For advanced control, the manual PDHG core is available through PyTorch.
@@ -6,7 +6,15 @@ For advanced control, the manual PDHG core is available through PyTorch.
 ## Install
 
 ```bash
-pip install destripe
+pip install decurtain
+```
+
+The package is installed as `decurtain` and imported as `destripe`. It continues
+the PyPI project `destripe`, which stays at 0.1.3. Both provide the same module, so
+remove the old one first:
+
+```bash
+pip uninstall destripe
 ```
 
 Requires Python 3.10 or later.
@@ -127,9 +135,9 @@ in row-major order, and blends their overlap into an `(H, W)` result.
 Mode `0` targets vertical stripes; modes `1` through `4` target the supported
 diagonal directions. Passing `directions=None` uses all five modes.
 
-## Upgrading from 0.1.x
+## Upgrading from destripe 0.1.x
 
-Version 0.2.0 changes the public API:
+Version 0.2 changes the public API:
 
 - `destripe()` now estimates its parameters. It accepts only `process_size` and
   `proj`, both keyword-only. `mu1`, `mu2`, `iterations`, `tol`, `tiles`,
