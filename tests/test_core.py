@@ -5,9 +5,9 @@ import numpy as np
 import pytest
 import torch
 
-from destripe import UniversalStripeRemover
-from destripe.core import operators
-from destripe.core.solver import SolveResult
+from decurtain import UniversalStripeRemover
+from decurtain.core import operators
+from decurtain.core.solver import SolveResult
 
 
 @pytest.fixture()

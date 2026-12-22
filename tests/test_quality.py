@@ -4,8 +4,8 @@ import cv2
 import numpy as np
 import pytest
 
-from destripe.adaptive import estimate_adaptive_params
-from destripe.automatic import automatic_clean
+from decurtain.adaptive import estimate_adaptive_params
+from decurtain.automatic import automatic_clean
 
 
 @pytest.mark.parametrize("process_size", (None, 64))

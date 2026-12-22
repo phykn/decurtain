@@ -1,10 +1,10 @@
 import inspect
 from pathlib import Path
 
-from destripe import UniversalStripeRemover, destripe, preprocess
+from decurtain import UniversalStripeRemover, destripe, preprocess
 
 
-ROOT = Path(__file__).resolve().parents[1] / "src" / "destripe"
+ROOT = Path(__file__).resolve().parents[1] / "src" / "decurtain"
 
 
 def _read(relative_path: str) -> str:

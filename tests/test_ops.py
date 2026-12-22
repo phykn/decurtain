@@ -4,8 +4,8 @@ import warnings
 import numpy as np
 import pytest
 
-import destripe.ops as destripe_ops
-from destripe import destripe, preprocess
+import decurtain.ops as destripe_ops
+from decurtain import destripe, preprocess
 
 
 @pytest.fixture()

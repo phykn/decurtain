@@ -35,7 +35,7 @@ first, because both provide the same module.
 
 ```python
 import cv2
-from destripe import destripe
+from decurtain import destripe
 
 image = cv2.imread("sem.tif", cv2.IMREAD_UNCHANGED)
 clean = destripe(image)
@@ -96,7 +96,7 @@ Use `UniversalStripeRemover` when the direction and regularization weights must
 be controlled explicitly:
 
 ```python
-from destripe import UniversalStripeRemover
+from decurtain import UniversalStripeRemover
 
 remover = UniversalStripeRemover(
     mu1=1 / 3,
@@ -120,7 +120,7 @@ in row-major order, and blends their overlap into an `(H, W)` result.
 Mode `0` targets vertical stripes; modes `1` through `4` target the supported
 diagonal directions. Passing `directions=None` uses all five modes.
 
-## Upgrading from destripe 0.1.x
+## Upgrading from decurtain 0.1.x
 
 Version 0.2 changes the public API:
 

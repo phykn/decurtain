@@ -1,8 +1,8 @@
 import numpy as np
 import pytest
 
-from destripe.adaptive.constants import PARALLEL_OFFSETS
-from destripe.adaptive.refine import refine_clean
+from decurtain.adaptive.constants import PARALLEL_OFFSETS
+from decurtain.adaptive.refine import refine_clean
 
 
 def _make_vertical_stripe(shape: tuple[int, int]) -> np.ndarray:

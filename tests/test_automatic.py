@@ -5,26 +5,26 @@ import numpy as np
 import pytest
 import torch
 
-from destripe.adaptive import AdaptiveParams, estimate_adaptive_params
-from destripe.adaptive.constants import PARALLEL_OFFSETS
-from destripe.adaptive.directions import (
+from decurtain.adaptive import AdaptiveParams, estimate_adaptive_params
+from decurtain.adaptive.constants import PARALLEL_OFFSETS
+from decurtain.adaptive.directions import (
     make_selection_weights,
     score_directions,
     select_directions,
     supported_directions,
 )
-from destripe.adaptive.analysis import extract_high_pass, make_analysis_tensor
-from destripe.adaptive.profiles import make_profile, project
-from destripe.adaptive.refine import RefineResult
-from destripe.adaptive.strength import _measure_concentration
-from destripe.automatic import (
+from decurtain.adaptive.analysis import extract_high_pass, make_analysis_tensor
+from decurtain.adaptive.profiles import make_profile, project
+from decurtain.adaptive.refine import RefineResult
+from decurtain.adaptive.strength import _measure_concentration
+from decurtain.automatic import (
     AUTOMATIC_MIN_STRIPE_EVIDENCE,
     _select_tile_count,
     _solve_and_refine,
     _working_result_is_safe,
     automatic_clean,
 )
-from destripe.preprocess import prepare_solver_gray, resize_to_shape
+from decurtain.preprocess import prepare_solver_gray, resize_to_shape
 
 
 ASSET_DIR = Path(__file__).resolve().parents[1] / "asset"
@@ -430,7 +430,7 @@ def test_automatic_preserves_sparse_structure_with_multiple_directions(
         profile_repetition=1.0,
     )
     monkeypatch.setattr(
-        "destripe.automatic.estimate_adaptive_params",
+        "decurtain.automatic.estimate_adaptive_params",
         lambda _: params,
     )
 
@@ -503,18 +503,18 @@ def test_working_size_keeps_native_analysis_and_bounds_solver(
 
             return Result()
 
-    monkeypatch.setattr("destripe.automatic.estimate_adaptive_params", fake_estimate)
+    monkeypatch.setattr("decurtain.automatic.estimate_adaptive_params", fake_estimate)
     monkeypatch.setattr(
-        "destripe.automatic._prepare_solver_input",
+        "decurtain.automatic._prepare_solver_input",
         lambda values, **_: (values, np.zeros_like(values)),
     )
-    monkeypatch.setattr("destripe.automatic.UniversalStripeRemover", FakeRemover)
+    monkeypatch.setattr("decurtain.automatic.UniversalStripeRemover", FakeRemover)
     monkeypatch.setattr(
-        "destripe.automatic.refine_clean",
+        "decurtain.automatic.refine_clean",
         lambda **kwargs: RefineResult(clean=np.asarray(kwargs["clean"]), limited=False),
     )
     monkeypatch.setattr(
-        "destripe.automatic._working_result_is_safe",
+        "decurtain.automatic._working_result_is_safe",
         lambda **_: True,
     )
 
@@ -529,7 +529,7 @@ def test_working_size_keeps_native_analysis_and_bounds_solver(
 def test_working_size_falls_back_when_downsampling_loses_stripe_direction(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr("destripe.automatic.AUTOMATIC_ITERATIONS", 300)
+    monkeypatch.setattr("decurtain.automatic.AUTOMATIC_ITERATIONS", 300)
     target = np.full((128, 256), 0.5)
     stripe = 0.04 * np.where(np.arange(256) % 2 == 0, -1.0, 1.0)[None, :]
     observed = target + stripe
@@ -575,7 +575,7 @@ def test_resized_refinement_cannot_reuse_its_own_correction(
         def process_tiled(self, image: np.ndarray, **_: object) -> torch.Tensor:
             return torch.as_tensor(solver_output(image))
 
-    monkeypatch.setattr("destripe.automatic.UniversalStripeRemover", FakeRemover)
+    monkeypatch.setattr("decurtain.automatic.UniversalStripeRemover", FakeRemover)
     correction = resize_to_shape(
         working - solver_output(working.astype(np.float32)),
         shape=source.shape,
@@ -614,9 +614,9 @@ def test_working_size_retries_natively_when_refinement_exhausts_budget(
             phase = 2 * np.pi * 8 * np.arange(image.shape[1]) / image.shape[1]
             return torch.as_tensor(image - 0.001 * np.sin(phase)[None, :])
 
-    monkeypatch.setattr("destripe.automatic.UniversalStripeRemover", FakeRemover)
+    monkeypatch.setattr("decurtain.automatic.UniversalStripeRemover", FakeRemover)
     # Even an acceptable residual-energy score cannot override the exhausted budget.
-    monkeypatch.setattr("destripe.automatic._working_result_is_safe", lambda **_: True)
+    monkeypatch.setattr("decurtain.automatic._working_result_is_safe", lambda **_: True)
 
     result = automatic_clean(source, process_size=64, proj=True)
 
@@ -649,7 +649,7 @@ def test_working_size_falls_back_when_downsampling_aliases_stripe() -> None:
 def test_small_diagonal_stripe_full_frame_quality(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr("destripe.automatic.AUTOMATIC_ITERATIONS", 300)
+    monkeypatch.setattr("decurtain.automatic.AUTOMATIC_ITERATIONS", 300)
     target = np.full((64, 64), 0.5)
     image = _make_directional_stripe(2, cycles=4, amplitude=0.03)
 
