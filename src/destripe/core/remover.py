@@ -42,7 +42,7 @@ class UniversalStripeRemover:
 
         Args:
             image: Input tensor/array with shape ``(H, W)`` or ``(N, H, W)``.
-            iterations: Maximum number of PDHG iterations.
+            iterations: Number of PDHG iterations.
             proj: Whether to project the clean component onto ``[0, 1]``.
             verbose: Whether to print iteration progress.
 
@@ -102,7 +102,7 @@ class UniversalStripeRemover:
         Args:
             image: Input tensor/array with shape ``(H, W)`` or ``(1, H, W)``.
             tiles: Number of tiles per image side.
-            iterations: Maximum number of PDHG iterations per tile.
+            iterations: Number of PDHG iterations per tile.
             overlap: Overlap width in pixels before cosine blending.
             proj: Whether to project the clean component onto ``[0, 1]``.
             verbose: Whether to print iteration progress.
@@ -279,7 +279,7 @@ class UniversalStripeRemover:
         message = "directions must contain integers in the range 0..4."
         if directions is None:
             return DIRECTION_MODES
-        if not isinstance(directions, Sequence):
+        if not isinstance(directions, (Sequence, np.ndarray)):
             raise ValueError("directions must be None or a sequence of integers.")
 
         try:
@@ -292,20 +292,21 @@ class UniversalStripeRemover:
         if not values:
             raise ValueError("directions must not be empty.")
         for mode in values:
-            if not isinstance(mode, int) or isinstance(mode, bool):
+            if not isinstance(mode, numbers.Integral) or isinstance(mode, bool):
                 raise ValueError(message)
             if mode not in DIRECTION_MODES:
                 raise ValueError(message)
         if len(set(values)) != len(values):
             raise ValueError("directions must not contain duplicates.")
-        return values
+        return tuple(int(mode) for mode in values)
 
-    @staticmethod
-    def _prepare_image(image: torch.Tensor | np.ndarray) -> torch.Tensor:
+    def _prepare_image(self, image: torch.Tensor | np.ndarray) -> torch.Tensor:
         if isinstance(image, np.ndarray):
             if not image.dtype.isnative:
                 image = image.astype(image.dtype.newbyteorder("="))
-            elif any(stride < 0 for stride in image.strides):
+            if image.dtype == np.longdouble:
+                image = image.astype(np.float64)
+            if not image.flags.writeable or any(s < 0 for s in image.strides):
                 image = image.copy()
         tensor = image if isinstance(image, torch.Tensor) else torch.as_tensor(image)
         if tensor.is_complex():
@@ -314,4 +315,6 @@ class UniversalStripeRemover:
             tensor = tensor.to(dtype=torch.float32)
         if not torch.isfinite(tensor).all():
             raise ValueError("image must not contain NaN or Inf values.")
+        if torch.device(self.device).type == "mps" and tensor.dtype == torch.float64:
+            tensor = tensor.to(dtype=torch.float32)  # MPS has no float64.
         return tensor

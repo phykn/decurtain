@@ -418,3 +418,16 @@ class TestDestripe:
         second = destripe(gray_image)
 
         assert np.allclose(first, second, atol=1e-8)
+
+
+@pytest.mark.parametrize("dtype", (np.uint8, np.uint16, np.int16))
+def test_integer_output_is_rounded_without_a_brightness_bias(
+    dtype: type[np.integer],
+) -> None:
+    cols = np.indices((64, 64))[1]
+    offset = -110 if np.issubdtype(dtype, np.signedinteger) else 110
+    image = (offset + 20 * (cols % 2) - 10).astype(dtype)
+
+    result = destripe(image)
+
+    np.testing.assert_array_equal(result, np.full_like(image, offset))

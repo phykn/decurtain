@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "destripe"
-version = "0.1.3"
+version = "0.2.0"
 description = "Automatic adaptive PDHG stripe removal"
 readme = "README.md"
 license = "MIT"
@@ -29,6 +29,9 @@ dependencies = [
 [project.urls]
 Homepage = "https://github.com/phykn/destripe"
 Repository = "https://github.com/phykn/destripe"
+
+[tool.hatch.build.targets.sdist]
+include = ["/src", "/tests", "/asset", "/README.md", "/LICENSE"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/destripe"]

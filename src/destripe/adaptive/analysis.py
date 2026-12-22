@@ -5,6 +5,9 @@ import torch.nn.functional as F
 from .constants import EPS
 
 
+MIN_HIGH_PASS_KERNEL = 7
+
+
 def make_analysis_tensor(gray: np.ndarray) -> torch.Tensor:
     normalized = _normalize_gray(gray)
     return torch.as_tensor(normalized, dtype=torch.float32)
@@ -15,7 +18,7 @@ def extract_high_pass(tensor: torch.Tensor) -> torch.Tensor:
     if min(height, width) < 4:
         return tensor - tensor.mean()
     kernel = int(round(min(height, width) * 0.015))
-    kernel = max(7, min(31, kernel | 1))
+    kernel = max(MIN_HIGH_PASS_KERNEL, min(31, kernel | 1))
     pad = kernel // 2
     padded = F.pad(
         tensor.unsqueeze(0).unsqueeze(0),

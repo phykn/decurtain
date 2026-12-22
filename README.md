@@ -3,6 +3,14 @@
 An automatic adaptive PDHG pipeline removes stripe noise from NumPy images.
 For advanced control, the manual PDHG core is available through PyTorch.
 
+## Install
+
+```bash
+pip install destripe
+```
+
+Requires Python 3.10 or later.
+
 ## Automatic Usage
 
 In most cases, call `destripe` directly:
@@ -10,16 +18,54 @@ In most cases, call `destripe` directly:
 ```python
 from destripe import destripe
 
-clean = destripe(image, process_size=256)
+clean = destripe(image)
 ```
 
 `image` can have shape `(H, W)`, `(H, W, 1)`, or `(H, W, 3)`. The output keeps
 the input shape and dtype. Set `process_size=None` to run the solver at the
-original resolution, or use a positive long-edge target for a smaller working
-solver. Set `proj=False` only when unclipped floating output is required.
+original resolution, which is the default, or use a positive long-edge target
+such as `process_size=512` to try a smaller working solver. Set `proj=False` only when unclipped floating output is required.
+
+Stripes are detected when they are vertical, or tilted by about 27 or 45 degrees
+to either side. Other angles, including horizontal, are left unchanged; rotate
+the image so that the stripes become vertical:
+
+```python
+clean = np.rot90(destripe(np.rot90(image)), -1)
+```
+
+Integer results are rounded to the nearest level. Broad shading that varies much
+more slowly than the stripes is returned to the image after solving.
+
+### Limitations
+
+- Run `destripe` only on images that contain stripes, not over a mixed batch.
+  Clean images can be mistaken for striped ones and changed noticeably,
+  especially photos, bold text, aligned fibers, milled grooves, and other
+  directional texture.
+- Fine texture is softened along with the stripes. When the stripes are fainter
+  than the texture, the result can be further from the true scene than the input.
+- When stripes run in several directions, one call usually removes only the
+  strongest. Call `destripe` again on the result to remove the next one.
+- Grain edges can add a false diagonal direction. When that happens next to a
+  sharp vertical boundary, the image is returned unchanged; moving the crop by a
+  few pixels usually helps.
+- Stripes much wider than about 8 pixels are treated as scene content.
+- Faint stripes may be left in place. If the output equals the input, no stripes
+  were accepted: try a smaller crop, or set the direction yourself with
+  `UniversalStripeRemover(directions=[0])`.
+- Crop SEM frames to the milled face first. A data bar, the background, or a
+  black border can hide the stripes or keep most regions from showing them.
+- Masks of NumPy masked arrays are ignored.
+- A few extreme outlier pixels compress the normalized range and can hide the
+  stripes. Clip them first.
+
+### How It Works
 
 Stripe directions and global regularization are always estimated from the
-original resolution. The working solver correction is resized back and refined
+original resolution. When a large image shows no stripes as a whole, it is split
+into regions of about 256 pixels, and a direction is accepted when more than half
+of them show it. This finds curtaining that changes from grain to grain. The working solver correction is resized back and refined
 against the original image. Refinement fixes directional support and correction
 budgets from the initial solver output. All passes share those budgets: before
 range projection, their combined additional RMS correction cannot exceed the
@@ -36,10 +82,14 @@ half of the detected directional energy. This avoids silently returning an
 aliased or under-corrected image. Consequently, `process_size` is a best-effort
 speed and memory hint rather than a hard limit. Targets that would save fewer
 than 20% of pixels are treated as native to avoid paying resize, validation,
-and refinement costs without a meaningful solver reduction.
+and refinement costs without a meaningful solver reduction. Fine stripes usually
+disappear when downsampled, so they are solved natively whatever the target; on
+a CPU this can take about a minute for a 2048 by 2048 image, growing with the
+pixel count, and the attempt at
+the smaller size adds to that time.
 
-The automatic path runs a multi-direction PDHG solver with local 2-by-2 tile
-weights. Small working images stay on CPU to avoid GPU launch overhead. If
+The automatic path runs the PDHG solver on the selected directions with local
+2-by-2 tile weights. Small working images stay on CPU to avoid GPU launch overhead. If
 multiple directions coincide with a sparse scene structure, the pipeline
 conservatively leaves the input unchanged to avoid subtracting overlapping
 structure projections. When repeated directional evidence is too weak relative
@@ -67,7 +117,8 @@ clean = remover.process(image, iterations=500)
 The manual API expects real, non-empty arrays or tensors with shape `(H, W)`
 or `(N, H, W)`. Values are used directly; normalize them to `[0, 1]` when using
 the default projection. Results are PyTorch tensors on CPU. Floating input
-precision is preserved; integer inputs are converted to `float32`. NumPy
+precision is preserved, except that `float64` becomes `float32` on MPS devices and
+`longdouble` becomes `float64`; integer inputs are converted to `float32`. NumPy
 views with negative strides and arrays with non-native byte order are accepted
 without modifying the input.
 `process_tiled(image, tiles=2)` accepts `(H, W)` or `(1, H, W)`, batches tiles
@@ -76,6 +127,19 @@ in row-major order, and blends their overlap into an `(H, W)` result.
 Mode `0` targets vertical stripes; modes `1` through `4` target the supported
 diagonal directions. Passing `directions=None` uses all five modes.
 
+## Upgrading from 0.1.x
+
+Version 0.2.0 changes the public API:
+
+- `destripe()` now estimates its parameters. It accepts only `process_size` and
+  `proj`, both keyword-only. `mu1`, `mu2`, `iterations`, `tol`, `tiles`,
+  `overlap`, `device`, and `verbose` were removed. Use
+  `UniversalStripeRemover` to control the solver explicitly.
+- `UniversalStripeRemover.process()` and `process_tiled()` no longer accept
+  `tol`; the solver always runs the requested number of iterations.
+- Python 3.9 is no longer supported, and `opencv-python-headless` is a new
+  dependency.
+
 ## Package Responsibilities
 
 - `ops.py` owns public NumPy validation, normalization, channel handling, and
@@ -83,6 +147,7 @@ diagonal directions. Passing `directions=None` uses all five modes.
 - `preprocess.py` owns luma conversion and image/solver resizing primitives.
 - `automatic.py` owns detection-to-solver orchestration, working-resolution
   fallback, tiling policy, and native residual refinement.
+- `adaptive/drift.py` returns scene shading absorbed by the solver.
 - `adaptive/analysis.py`, `profiles.py`, and `structure.py` separately own
   high-pass analysis, directional profile statistics, and sparse scene
   protection.

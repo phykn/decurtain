@@ -1,3 +1,4 @@
+import warnings
 import inspect
 
 import numpy as np
@@ -309,7 +310,10 @@ class TestProcessTiled:
 
         monkeypatch.setattr(remover, "_run_solver", weighted_solve)
         result = remover.process_tiled(
-            torch.zeros(5, 7), tiles=2, iterations=1, overlap=0,
+            torch.zeros(5, 7),
+            tiles=2,
+            iterations=1,
+            overlap=0,
             tile_mus=[(0.1, 0.01), (0.2, 0.01), (0.3, 0.01), (0.4, 0.01)],
         )
         expected = torch.tensor(
@@ -565,3 +569,29 @@ def test_numpy_byte_order_matches_native_input(
     torch.testing.assert_close(result, expected, rtol=0, atol=0)
     np.testing.assert_array_equal(image, original)
     assert image.dtype == original.dtype
+
+
+def test_manual_api_accepts_numpy_directions_read_only_and_longdouble() -> None:
+    image = np.random.default_rng(0).random((16, 16))
+    remover = UniversalStripeRemover(directions=np.arange(2), device="cpu")
+    expected = remover.process(image, iterations=5)
+    read_only = image.copy()
+    read_only.flags.writeable = False
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        actual = remover.process(read_only, iterations=5)
+    extended = remover.process(image.astype(np.longdouble), iterations=5)
+
+    assert remover.directions == (0, 1)
+    assert torch.equal(actual, expected)
+    assert torch.equal(extended, expected)
+
+
+@pytest.mark.skipif(not torch.backends.mps.is_available(), reason="requires MPS")
+def test_manual_api_accepts_float64_on_mps() -> None:
+    image = np.random.default_rng(0).random((16, 16))
+    result = UniversalStripeRemover(device="mps").process(image, iterations=5)
+    expected = UniversalStripeRemover(device="cpu").process(image, iterations=5)
+    assert result.dtype == torch.float32
+    np.testing.assert_allclose(result.numpy(), expected.numpy(), atol=1e-4)

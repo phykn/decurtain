@@ -118,8 +118,8 @@ def _score_direction(t: torch.Tensor, *, mode: int) -> float:
     parallel = _offset_diff(t, *PARALLEL_OFFSETS[mode]).abs().reshape(-1)
     cross_offset = CROSS_OFFSETS[mode]
     cross = _offset_diff(t, *cross_offset).abs().reshape(-1)
-    parallel_q = float(torch.quantile(parallel, 0.75).item()) + EPS
-    cross_q = float(torch.quantile(cross, 0.90).item()) + EPS
+    parallel_q = _measure_quantile(parallel, 0.75) + EPS
+    cross_q = _measure_quantile(cross, 0.90) + EPS
     reliability = measure_shrinkage(t, mode)
     return (cross_q / parallel_q) * reliability
 
@@ -144,3 +144,8 @@ def _sparsemax(values: np.ndarray) -> np.ndarray:
     support_size = int(np.nonzero(support)[0][-1]) + 1
     threshold = (cumulative[support_size - 1] - 1.0) / support_size
     return np.maximum(shifted - threshold, 0.0)
+
+
+def _measure_quantile(values: torch.Tensor, q: float) -> float:
+    # torch.quantile rejects more than 2**24 elements in older PyTorch releases.
+    return float(np.quantile(values.cpu().numpy(), q))

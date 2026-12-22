@@ -28,7 +28,8 @@ def prepare_solver_gray(*, gray: np.ndarray, process_size: int | None) -> np.nda
     shape = compute_solver_shape(gray.shape, process_size)
     if shape == gray.shape:
         return gray
-    return np.clip(resize_to_shape(gray, shape=shape), 0.0, 1.0)
+    # Cubic interpolation can overshoot the source range.
+    return np.clip(resize_to_shape(gray, shape=shape), gray.min(), gray.max())
 
 
 def compute_solver_shape(

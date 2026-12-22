@@ -4,8 +4,9 @@ import time
 import numpy as np
 import torch
 
-from .adaptive import estimate_adaptive_params, estimate_tile_mus
+from .adaptive import AdaptiveParams, estimate_adaptive_params, estimate_tile_mus
 from .adaptive.analysis import extract_high_pass
+from .adaptive.drift import restore_scene_drift
 from .adaptive.refine import RefineResult, refine_clean
 from .adaptive.profiles import MIN_PROFILE_REPETITION, project
 from .adaptive.structure import extract_sparse_profile_structure
@@ -23,6 +24,8 @@ AUTOMATIC_CPU_MAX_PIXELS = 128 * 128
 AUTOMATIC_MIN_WORKING_REDUCTION = 0.2
 AUTOMATIC_MAX_RESIZED_RESIDUAL_RATIO = 0.5
 AUTOMATIC_MIN_STRIPE_EVIDENCE = 0.02
+AUTOMATIC_REGION_SIDE = 256
+AUTOMATIC_MIN_REGIONS = 4
 
 
 @dataclass(frozen=True)
@@ -55,12 +58,9 @@ def automatic_clean(
 
     started = time.perf_counter()
     params = estimate_adaptive_params(values)
-    if (
-        not params.directions
-        or params.confidence < AUTOMATIC_MIN_CONFIDENCE
-        or params.stripe_evidence < AUTOMATIC_MIN_STRIPE_EVIDENCE
-        or params.profile_repetition < MIN_PROFILE_REPETITION
-    ):
+    if not _has_stripe_evidence(params):
+        params = _estimate_regional_params(values) or params
+    if not _has_stripe_evidence(params):
         prepared = None
     else:
         prepared = _prepare_solver_input(
@@ -127,6 +127,48 @@ def automatic_clean(
     )
 
 
+def _has_stripe_evidence(params: AdaptiveParams) -> bool:
+    return (
+        bool(params.directions)
+        and params.confidence >= AUTOMATIC_MIN_CONFIDENCE
+        and params.stripe_evidence >= AUTOMATIC_MIN_STRIPE_EVIDENCE
+        and params.profile_repetition >= MIN_PROFILE_REPETITION
+    )
+
+
+def _estimate_regional_params(values: np.ndarray) -> AdaptiveParams | None:
+    """Look for one stripe direction shared by most regions of a large image.
+
+    Curtaining that changes from grain to grain cancels out in line averages over
+    a large field of view, although every region shows it clearly.
+    """
+    row_count, col_count = (
+        max(1, round(side / AUTOMATIC_REGION_SIDE)) for side in values.shape
+    )
+    if row_count * col_count < AUTOMATIC_MIN_REGIONS:
+        return None
+    accepted: dict[int, list[AdaptiveParams]] = {}
+    for band in np.array_split(values, row_count, axis=0):
+        for region in np.array_split(band, col_count, axis=1):
+            params = estimate_adaptive_params(region)
+            if _has_stripe_evidence(params):
+                accepted.setdefault(params.directions[0], []).append(params)
+    if not accepted:
+        return None
+
+    mode, votes = max(accepted.items(), key=lambda item: len(item[1]))
+    if len(votes) <= row_count * col_count / 2:
+        return None
+    return AdaptiveParams(
+        directions=(mode,),
+        mu1=float(np.median([vote.mu1 for vote in votes])),
+        mu2=float(np.median([vote.mu2 for vote in votes])),
+        confidence=float(np.median([vote.confidence for vote in votes])),
+        stripe_evidence=float(np.median([vote.stripe_evidence for vote in votes])),
+        profile_repetition=min(vote.profile_repetition for vote in votes),
+    )
+
+
 def _solve_and_refine(
     *,
     native_values: np.ndarray,
@@ -167,6 +209,11 @@ def _solve_and_refine(
             working_correction,
             shape=native_values.shape,
         )
+    solver_clean = restore_scene_drift(
+        gray=native_values,
+        clean=np.asarray(solver_clean, dtype=np.float64),
+        directions=directions,
+    )
     refinement_passes = AUTOMATIC_RESIZED_REFINEMENT_PASSES if is_resized else 1
     return refine_clean(
         gray=native_values,
@@ -247,12 +294,13 @@ def _prepare_solver_input(
 
     structure = nonempty[0].cpu().numpy().astype(np.float64)
     solver_values = values - structure
+    # Edges along the whole image only add to its range. If the range grows without
+    # them, they come from local grains or pores, and subtracting their average
+    # would imprint it on the rows beside those.
+    if float(np.ptp(solver_values)) > float(np.ptp(values)) + 1e-9:
+        return values, np.zeros_like(values)
     if proj:
-        low = float(solver_values.min())
-        high = float(solver_values.max())
-        if high - low > 1.0 + 1e-9:
-            return None
-        shift = (low + high - 1.0) / 2.0
+        shift = (float(solver_values.min()) + float(solver_values.max()) - 1.0) / 2.0
         solver_values = solver_values - shift
         structure = structure + shift
     return solver_values, structure
