@@ -1,7 +1,25 @@
-# decurtain
+<h1 align="center">decurtain</h1>
 
-An automatic adaptive PDHG pipeline removes stripe noise from NumPy images.
-For advanced control, the manual PDHG core is available through PyTorch.
+<p align="center">Remove curtaining and stripe artifacts from SEM and FIB-SEM images in one line of Python.</p>
+
+<p align="center">
+  <a href="https://pypi.org/project/decurtain/"><img src="https://img.shields.io/pypi/v/decurtain" alt="PyPI"></a>
+  <a href="https://github.com/phykn/decurtain/actions/workflows/test.yml"><img src="https://github.com/phykn/decurtain/actions/workflows/test.yml/badge.svg" alt="Tests"></a>
+  <img src="https://img.shields.io/badge/python-3.10%2B-blue" alt="Python 3.10+">
+  <img src="https://img.shields.io/badge/license-MIT-green" alt="MIT license">
+  <a href="https://colab.research.google.com/github/phykn/decurtain/blob/main/notebooks/quickstart.ipynb"><img src="https://colab.research.google.com/assets/colab-badge.svg" alt="Open in Colab"></a>
+</p>
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/phykn/decurtain/main/asset/before-after.jpg" alt="FIB-SEM battery electrode with vertical curtaining, before and after decurtain">
+</p>
+<p align="center"><sub>FIB-SEM of an NMC811 battery electrode, default settings. Data: Donoghue et al., <a href="https://doi.org/10.5281/zenodo.17176807">Battery Imaging Library</a>, CC BY 4.0; cropped, processed and labeled.</sub></p>
+
+- **No tuning**: stripe direction and strength are estimated from the image
+- **No training data or model weights**: a variational method, not a neural network
+- **Drop-in**: NumPy array in, same shape and dtype out, for grayscale and RGB
+- **Large frames**: finds curtaining that changes from grain to grain
+- **CPU or GPU**: runs on PyTorch, with a manual API when you need full control
 
 ## Install
 
@@ -9,43 +27,47 @@ For advanced control, the manual PDHG core is available through PyTorch.
 pip install decurtain
 ```
 
-The package is installed as `decurtain` and imported as `destripe`. It continues
-the PyPI project `destripe`, which stays at 0.1.3. Both provide the same module, so
-remove the old one first:
+Requires Python 3.10 or later. The package is installed as `decurtain` and imported
+as `destripe`. If you have the older `destripe` package, run `pip uninstall destripe`
+first, because both provide the same module.
 
-```bash
-pip uninstall destripe
-```
-
-Requires Python 3.10 or later.
-
-## Automatic Usage
-
-In most cases, call `destripe` directly:
+## Quick start
 
 ```python
+import cv2
 from destripe import destripe
 
+image = cv2.imread("sem.tif", cv2.IMREAD_UNCHANGED)
 clean = destripe(image)
+cv2.imwrite("clean.tif", clean)
 ```
 
-`image` can have shape `(H, W)`, `(H, W, 1)`, or `(H, W, 3)`. The output keeps
-the input shape and dtype. Set `process_size=None` to run the solver at the
-original resolution, which is the default, or use a positive long-edge target
-such as `process_size=512` to try a smaller working solver. Set `proj=False` only when unclipped floating output is required.
+<p align="center">
+  <img src="https://raw.githubusercontent.com/phykn/decurtain/main/asset/sample-result.jpg" alt="Input, result, and the removed stripes">
+</p>
+<p align="center"><sub>The bundled <code>asset/sample.jpeg</code>. The removed component is shown at three times its contrast.</sub></p>
 
-Stripes are detected when they are vertical, or tilted by about 27 or 45 degrees
-to either side. Other angles, including horizontal, are left unchanged; rotate
-the image so that the stripes become vertical:
+`image` can have shape `(H, W)`, `(H, W, 1)`, or `(H, W, 3)`. Integer results are
+rounded to the nearest level.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `process_size` | `None` | Long-edge size for a smaller, faster solve. `None` uses the original resolution. Fine stripes are still solved at full size. |
+| `proj` | `True` | Clip the result to the valid range. Set `False` for unclipped floating output. |
+
+**Horizontal stripes.** Stripes are detected when they are vertical, or tilted by
+about 27 or 45 degrees to either side. Rotate the image for horizontal ones:
 
 ```python
+import numpy as np
+
 clean = np.rot90(destripe(np.rot90(image)), -1)
 ```
 
-Integer results are rounded to the nearest level. Broad shading that varies much
-more slowly than the stripes is returned to the image after solving.
+**Speed.** On a CPU, a 2048 by 2048 image can take about a minute. Time and memory
+grow with the pixel count.
 
-### Limitations
+## Limitations
 
 - Run `destripe` only on images that contain stripes, not over a mixed batch.
   Clean images can be mistaken for striped ones and changed noticeably,
@@ -68,44 +90,7 @@ more slowly than the stripes is returned to the image after solving.
 - A few extreme outlier pixels compress the normalized range and can hide the
   stripes. Clip them first.
 
-### How It Works
-
-Stripe directions and global regularization are always estimated from the
-original resolution. When a large image shows no stripes as a whole, it is split
-into regions of about 256 pixels, and a direction is accepted when more than half
-of them show it. This finds curtaining that changes from grain to grain. The working solver correction is resized back and refined
-against the original image. Refinement fixes directional support and correction
-budgets from the initial solver output. All passes share those budgets: before
-range projection, their combined additional RMS correction cannot exceed the
-initial solver correction RMS, and each direction also has its own budget.
-Resized results allow up to eight passes; native results use one. This bounds
-amplification of a mistaken solver correction, but does not establish that the
-initial correction is stripe noise.
-
-If a refinement budget prevents further correction on a resized result, or
-downsampling loses a detected direction, the pipeline falls back to the native
-solver. Resized results are also checked at
-the original resolution and retried natively when they fail to remove at least
-half of the detected directional energy. This avoids silently returning an
-aliased or under-corrected image. Consequently, `process_size` is a best-effort
-speed and memory hint rather than a hard limit. Targets that would save fewer
-than 20% of pixels are treated as native to avoid paying resize, validation,
-and refinement costs without a meaningful solver reduction. Fine stripes usually
-disappear when downsampled, so they are solved natively whatever the target; on
-a CPU this can take about a minute for a 2048 by 2048 image, growing with the
-pixel count, and the attempt at
-the smaller size adds to that time.
-
-The automatic path runs the PDHG solver on the selected directions with local
-2-by-2 tile weights. Small working images stay on CPU to avoid GPU launch overhead. If
-multiple directions coincide with a sparse scene structure, the pipeline
-conservatively leaves the input unchanged to avoid subtracting overlapping
-structure projections. When repeated directional evidence is too weak relative
-to the image high-pass energy, it returns the input unchanged instead of forcing
-a stripe direction. The public API intentionally has no adaptive tuning level;
-the quality-oriented solver configuration is kept internal and deterministic.
-
-## Manual PDHG Core
+## Manual control
 
 Use `UniversalStripeRemover` when the direction and regularization weights must
 be controlled explicitly:
@@ -148,41 +133,31 @@ Version 0.2 changes the public API:
 - Python 3.9 is no longer supported, and `opencv-python-headless` is a new
   dependency.
 
-## Package Responsibilities
+## Citation
 
-- `ops.py` owns public NumPy validation, normalization, channel handling, and
-  dtype restoration.
-- `preprocess.py` owns luma conversion and image/solver resizing primitives.
-- `automatic.py` owns detection-to-solver orchestration, working-resolution
-  fallback, tiling policy, and native residual refinement.
-- `adaptive/drift.py` returns scene shading absorbed by the solver.
-- `adaptive/analysis.py`, `profiles.py`, and `structure.py` separately own
-  high-pass analysis, directional profile statistics, and sparse scene
-  protection.
-- `core/remover.py` owns the public manual facade and shared image validation
-  and tensor preparation. `solver.py` moves the prepared floating batch to the
-  computation device and owns PDHG state updates; `operators.py` owns tensor
-  stencils.
-- `core/tiling.py` owns tile geometry, reflection padding, row-major batches,
-  and cosine blending. It has no solver or adaptive-analysis dependencies.
+The underlying variational model is from this paper. Please cite it if `decurtain`
+helps your research:
 
-## Validation Scope
+> N. Rottmayer, C. Redenbach, F. O. Fahrbach, "A universal and effective variational
+> method for destriping: application to light-sheet microscopy, FIB-SEM and remote
+> sensing images," Optics Express. https://doi.org/10.1364/OE.542868
 
-The bundled `asset/sample.jpeg` is the visual reference for the automatic path.
-Because no paired ground truth exists, tests compare detected directions and
-residual directional energy across native and working resolutions. The notebook
-and visual inspection remain the final qualitative check.
+The authors' own code is at
+[General-Stripe-Removal](https://github.com/NiklasRottmayer/General-Stripe-Removal).
+To cite this software, use "Cite this repository" on GitHub.
 
-Synthetic tests separately measure residual error in stripe-contaminated areas,
-changes to uncontaminated areas, and scene-edge contrast in the final output
-after structure restoration and optional clipping. Clean text and two-dimensional
-texture cases check unnecessary correction. Repeated-refinement tests cover
-shared budgets across directions and passes, continued removal of supported
-stripes, and native retry after a resized correction exhausts its budget.
-These checks do not guarantee separation of scene texture that is indistinguishable
-from stripe noise. The runtime directional-energy check remains an under-correction
-check, not a general structure-preservation test.
+## Contributing
 
-## Reference
+If an image does not come out well, please
+[open an issue](https://github.com/phykn/decurtain/issues) with a crop you can share.
+To run the tests:
 
-- https://github.com/NiklasRottmayer/General-Stripe-Removal
+```bash
+git clone https://github.com/phykn/decurtain
+cd decurtain
+uv run --with pytest python -m pytest
+```
+
+## License
+
+MIT

@@ -1,0 +1,23 @@
+cff-version: 1.2.0
+message: If you use this software, please cite it together with the paper it builds on.
+title: decurtain
+abstract: Remove curtaining and stripe artifacts from SEM and FIB-SEM images.
+type: software
+authors:
+  - name: phykn
+version: 0.2.1
+date-released: "2026-12-22"
+license: MIT
+repository-code: https://github.com/phykn/decurtain
+references:
+  - type: article
+    title: "A universal and effective variational method for destriping: application to light-sheet microscopy, FIB-SEM and remote sensing images"
+    authors:
+      - family-names: Rottmayer
+        given-names: N.
+      - family-names: Redenbach
+        given-names: C.
+      - family-names: Fahrbach
+        given-names: F. O.
+    journal: Optics Express
+    doi: 10.1364/OE.542868
