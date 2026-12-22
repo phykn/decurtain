@@ -8,7 +8,6 @@ import torch
 from .solver import SolveResult, solve_pdhg
 from .tiling import TileGrid
 
-
 DIRECTION_MODES = (0, 1, 2, 3, 4)
 
 
@@ -239,28 +238,16 @@ class UniversalStripeRemover:
 
     @staticmethod
     def _validate_solver_params(iterations: int) -> None:
-        if (
-            isinstance(iterations, bool)
-            or not isinstance(iterations, numbers.Integral)
-            or iterations <= 0
-        ):
+        if not _is_integer(iterations) or iterations <= 0:
             raise ValueError(
                 f"iterations must be a positive integer, got {iterations}."
             )
 
     @staticmethod
     def _validate_tiling_params(tiles: int, overlap: int) -> None:
-        if (
-            isinstance(tiles, bool)
-            or not isinstance(tiles, numbers.Integral)
-            or tiles <= 0
-        ):
+        if not _is_integer(tiles) or tiles <= 0:
             raise ValueError(f"tiles must be a positive integer, got {tiles}.")
-        if (
-            isinstance(overlap, bool)
-            or not isinstance(overlap, numbers.Integral)
-            or overlap < 0
-        ):
+        if not _is_integer(overlap) or overlap < 0:
             raise ValueError(f"overlap must be a non-negative integer, got {overlap}.")
 
     @staticmethod
@@ -292,9 +279,7 @@ class UniversalStripeRemover:
         if not values:
             raise ValueError("directions must not be empty.")
         for mode in values:
-            if not isinstance(mode, numbers.Integral) or isinstance(mode, bool):
-                raise ValueError(message)
-            if mode not in DIRECTION_MODES:
+            if not _is_integer(mode) or mode not in DIRECTION_MODES:
                 raise ValueError(message)
         if len(set(values)) != len(values):
             raise ValueError("directions must not contain duplicates.")
@@ -318,3 +303,7 @@ class UniversalStripeRemover:
         if torch.device(self.device).type == "mps" and tensor.dtype == torch.float64:
             tensor = tensor.to(dtype=torch.float32)  # MPS has no float64.
         return tensor
+
+
+def _is_integer(value: object) -> bool:
+    return isinstance(value, numbers.Integral) and not isinstance(value, bool)

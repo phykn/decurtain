@@ -6,8 +6,7 @@ import torch
 
 from .analysis import extract_high_pass
 from .constants import EPS, PARALLEL_OFFSETS
-from .profiles import PROFILE_SIGNIFICANCE_RMS, make_profile
-
+from .profiles import count_sign_changes, make_profile
 
 # Below this width, blurring would return a visible share of fine column noise.
 MIN_DRIFT_SIGMA = 9.0
@@ -71,7 +70,6 @@ def _estimate_stripe_period(gray: np.ndarray, mode: int) -> float:
     profile, _ = make_profile(high_pass, mode)
     centered = profile - profile.mean()
     rms = torch.sqrt(torch.mean(centered * centered))
-    significant = centered[centered.abs() >= PROFILE_SIGNIFICANCE_RMS * rms]
-    sign_changes = int((significant[1:] * significant[:-1] < 0).sum().item())
+    sign_changes = count_sign_changes(centered, rms)
     lines_per_pixel = math.hypot(*PARALLEL_OFFSETS[mode])
     return 2 * profile.numel() / max(1, sign_changes) / lines_per_pixel

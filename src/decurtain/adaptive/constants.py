@@ -1,11 +1,6 @@
-ALL_DIRECTIONS = (0, 1, 2, 3, 4)
-PARALLEL_OFFSETS = {
-    0: (1, 0),
-    1: (2, 1),
-    2: (1, 1),
-    3: (2, -1),
-    4: (1, -1),
-}
+from ..core.operators import DIRECTION_STEPS as PARALLEL_OFFSETS
+
+ALL_DIRECTIONS = tuple(PARALLEL_OFFSETS)
 CROSS_OFFSETS = {
     0: (0, 1),
     1: (1, -2),

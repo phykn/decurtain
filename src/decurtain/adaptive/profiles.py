@@ -2,7 +2,6 @@ import torch
 
 from .constants import EPS, PARALLEL_OFFSETS
 
-
 PROFILE_BIN_COUNT = 8
 PROFILE_SIGNIFICANCE_RMS = 0.25
 MIN_PROFILE_SIGN_CHANGES = 3
@@ -29,11 +28,7 @@ def measure_profile_repetition(profile: torch.Tensor) -> float:
     if float(rms.item()) <= EPS:
         return 0.0
 
-    significant = centered[centered.abs() >= PROFILE_SIGNIFICANCE_RMS * rms]
-    if significant.numel() < 2:
-        sign_changes = 0
-    else:
-        sign_changes = int((significant[1:] * significant[:-1] < 0).sum().item())
+    sign_changes = count_sign_changes(centered, rms)
 
     bin_count = min(PROFILE_BIN_COUNT, centered.numel())
     bin_ids = torch.div(
@@ -57,6 +52,11 @@ def measure_profile_repetition(profile: torch.Tensor) -> float:
     return min(sign_score, participation_score)
 
 
+def count_sign_changes(centered: torch.Tensor, rms: torch.Tensor) -> int:
+    significant = centered[centered.abs() >= PROFILE_SIGNIFICANCE_RMS * rms]
+    return int((significant[1:] * significant[:-1] < 0).sum().item())
+
+
 def measure_shrinkage(tensor: torch.Tensor, mode: int) -> float:
     inverse, line_count = _make_line_index(tensor.shape, mode, tensor.device)
     split_ids = _make_split_ids(tensor.shape, mode, tensor.device).reshape(-1)
@@ -66,11 +66,10 @@ def measure_shrinkage(tensor: torch.Tensor, mode: int) -> float:
     masks = []
     for split in (0, 1):
         selected = split_ids.remainder(2) == split
-        sums = torch.zeros(line_count, dtype=tensor.dtype, device=tensor.device)
-        counts = torch.zeros_like(sums)
-        sums.scatter_add_(0, inverse[selected], values[selected])
-        counts.scatter_add_(0, inverse[selected], torch.ones_like(values[selected]))
-        profiles.append(sums / counts.clamp(min=1.0))
+        profile, counts = _average_lines(
+            values[selected], inverse[selected], line_count
+        )
+        profiles.append(profile)
         masks.append(counts > 0)
 
     usable = masks[0] & masks[1]
@@ -94,12 +93,20 @@ def make_profile(
     mode: int,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     inverse, line_count = _make_line_index(tensor.shape, mode, tensor.device)
-    values = tensor.reshape(-1)
-    sums = torch.zeros(line_count, dtype=tensor.dtype, device=tensor.device)
+    profile, _ = _average_lines(tensor.reshape(-1), inverse, line_count)
+    return profile, inverse
+
+
+def _average_lines(
+    values: torch.Tensor,
+    line_index: torch.Tensor,
+    line_count: int,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    sums = torch.zeros(line_count, dtype=values.dtype, device=values.device)
     counts = torch.zeros_like(sums)
-    sums.scatter_add_(0, inverse, values)
-    counts.scatter_add_(0, inverse, torch.ones_like(values))
-    return sums / counts.clamp(min=1.0), inverse
+    sums.scatter_add_(0, line_index, values)
+    counts.scatter_add_(0, line_index, torch.ones_like(values))
+    return sums / counts.clamp(min=1.0), counts
 
 
 def _make_line_index(
@@ -110,9 +117,8 @@ def _make_line_index(
     line_ids = _make_line_ids(shape, mode, device).reshape(-1)
     if min(shape) < 2:
         _, inverse = torch.unique(line_ids, sorted=True, return_inverse=True)
-        return inverse, int(inverse.max().item()) + 1
-
-    inverse = line_ids - line_ids.min()
+    else:
+        inverse = line_ids - line_ids.min()
     return inverse, int(inverse.max().item()) + 1
 
 

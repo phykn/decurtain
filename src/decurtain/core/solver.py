@@ -147,7 +147,7 @@ def solve_pdhg(
                 )
 
     if verbose:
-        print("")
+        print()
 
     return SolveResult(clean=clean, iterations=executed_iterations)
 

@@ -29,21 +29,7 @@ def decurtain(
     Returns:
         Cleaned image with the same shape and dtype.
     """
-    input_array = np.asarray(image)
-    if not np.issubdtype(input_array.dtype, np.number) or np.iscomplexobj(input_array):
-        raise ValueError("image must contain numeric values.")
-    if (
-        input_array.ndim not in {2, 3}
-        or 0 in input_array.shape
-        or (input_array.ndim == 3 and input_array.shape[2] not in {1, 3})
-    ):
-        raise ValueError(
-            f"image must have shape (H, W) or (H, W, C) with C in {{1, 3}}, "
-            f"got {input_array.shape}."
-        )
-    if not np.isfinite(input_array).all():
-        raise ValueError("image must not contain NaN or Inf values.")
-
+    input_array = _validate_image(image)
     process_size_value = validate_process_size(process_size)
     orig_dtype = input_array.dtype
     normalized = input_array.astype(np.float64)
@@ -94,6 +80,24 @@ def decurtain(
     if np.issubdtype(orig_dtype, np.integer):
         return _restore_integer(result, dtype=orig_dtype)
     return result.astype(orig_dtype)
+
+
+def _validate_image(image: np.ndarray) -> np.ndarray:
+    input_array = np.asarray(image)
+    if not np.issubdtype(input_array.dtype, np.number) or np.iscomplexobj(input_array):
+        raise ValueError("image must contain numeric values.")
+    if (
+        input_array.ndim not in {2, 3}
+        or 0 in input_array.shape
+        or (input_array.ndim == 3 and input_array.shape[2] not in {1, 3})
+    ):
+        raise ValueError(
+            f"image must have shape (H, W) or (H, W, C) with C in {{1, 3}}, "
+            f"got {input_array.shape}."
+        )
+    if not np.isfinite(input_array).all():
+        raise ValueError("image must not contain NaN or Inf values.")
+    return input_array
 
 
 def _restore_integer(result: np.ndarray, *, dtype: np.dtype) -> np.ndarray:

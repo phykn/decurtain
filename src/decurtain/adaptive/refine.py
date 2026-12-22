@@ -3,15 +3,14 @@ from dataclasses import dataclass
 import numpy as np
 import torch
 
-from .constants import EPS
 from .analysis import extract_high_pass
+from .constants import EPS
 from .profiles import (
     MIN_PROFILE_SIGN_CHANGES,
     measure_repetition,
     measure_shrinkage,
     project,
 )
-
 
 # A single edge contributes only one significant profile sign change.  Refinement
 # uses a lower bar than initial detection because its directions were already

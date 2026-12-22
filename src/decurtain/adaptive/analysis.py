@@ -4,7 +4,6 @@ import torch.nn.functional as F
 
 from .constants import EPS
 
-
 MIN_HIGH_PASS_KERNEL = 7
 
 

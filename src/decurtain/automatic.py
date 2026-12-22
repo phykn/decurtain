@@ -1,5 +1,5 @@
-from dataclasses import dataclass
 import time
+from dataclasses import dataclass
 
 import numpy as np
 import torch
@@ -7,8 +7,8 @@ import torch
 from .adaptive import AdaptiveParams, estimate_adaptive_params, estimate_tile_mus
 from .adaptive.analysis import extract_high_pass
 from .adaptive.drift import restore_scene_drift
-from .adaptive.refine import RefineResult, refine_clean
 from .adaptive.profiles import MIN_PROFILE_REPETITION, project
+from .adaptive.refine import RefineResult, refine_clean
 from .adaptive.structure import extract_sparse_profile_structure
 from .core import UniversalStripeRemover
 from .preprocess import prepare_solver_gray, resize_to_shape, validate_process_size
@@ -48,7 +48,7 @@ def automatic_clean(
     values = _validate_gray(gray)
     if min(values.shape) < 2 or float(np.ptp(values)) < 1e-12:
         return AutomaticResult(
-            clean=np.clip(values, 0.0, 1.0) if proj else values.copy(),
+            clean=_clip_or_copy(values, proj),
             directions=(),
             mu1=0.25,
             mu2=0.01,
@@ -60,71 +60,75 @@ def automatic_clean(
     params = estimate_adaptive_params(values)
     if not _has_stripe_evidence(params):
         params = _estimate_regional_params(values) or params
-    if not _has_stripe_evidence(params):
-        prepared = None
-    else:
+    prepared = None
+    if _has_stripe_evidence(params):
         prepared = _prepare_solver_input(
             values,
             directions=params.directions,
             proj=proj,
         )
     if prepared is None:
-        return AutomaticResult(
-            clean=np.clip(values, 0.0, 1.0) if proj else values.copy(),
-            directions=(),
-            mu1=params.mu1,
-            mu2=params.mu2,
-            confidence=params.confidence,
-            elapsed_seconds=time.perf_counter() - started,
-        )
-    solver_values, preserved_structure = prepared
-
-    working_values = prepare_solver_gray(
-        gray=solver_values,
-        process_size=process_size_value,
-    )
-    is_resized = _can_use_working_resolution(
-        native_values=solver_values,
-        working_values=working_values,
-        directions=params.directions,
-    )
-    if not is_resized:
-        working_values = solver_values
-    refined = _solve_and_refine(
-        native_values=solver_values,
-        working_values=working_values,
-        mu1=params.mu1,
-        mu2=params.mu2,
-        directions=params.directions,
-        proj=proj,
-    )
-    if is_resized and (
-        refined.limited
-        or not _working_result_is_safe(
-            source=solver_values,
-            clean=refined.clean,
-            directions=params.directions,
-        )
-    ):
-        refined = _solve_and_refine(
-            native_values=solver_values,
-            working_values=solver_values,
-            mu1=params.mu1,
-            mu2=params.mu2,
-            directions=params.directions,
+        clean, directions = values, ()
+    else:
+        solver_values, preserved_structure = prepared
+        directions = params.directions
+        solved = _solve_at_best_resolution(
+            solver_values,
+            params=params,
+            process_size=process_size_value,
             proj=proj,
         )
-    clean = refined.clean + preserved_structure
-    if proj:
-        clean = np.clip(clean, 0.0, 1.0)
+        clean = solved + preserved_structure
     return AutomaticResult(
-        clean=clean,
-        directions=params.directions,
+        clean=_clip_or_copy(clean, proj),
+        directions=directions,
         mu1=params.mu1,
         mu2=params.mu2,
         confidence=params.confidence,
         elapsed_seconds=time.perf_counter() - started,
     )
+
+
+def _clip_or_copy(values: np.ndarray, proj: bool) -> np.ndarray:
+    return np.clip(values, 0.0, 1.0) if proj else values.copy()
+
+
+def _solve_at_best_resolution(
+    values: np.ndarray,
+    *,
+    params: AdaptiveParams,
+    process_size: int | None,
+    proj: bool,
+) -> np.ndarray:
+    """Solve at the requested size, or natively when that size is not safe."""
+    working_values = prepare_solver_gray(gray=values, process_size=process_size)
+    if _can_use_working_resolution(
+        native_values=values,
+        working_values=working_values,
+        directions=params.directions,
+    ):
+        refined = _solve_and_refine(
+            native_values=values,
+            working_values=working_values,
+            mu1=params.mu1,
+            mu2=params.mu2,
+            directions=params.directions,
+            proj=proj,
+        )
+        if not refined.limited and _working_result_is_safe(
+            source=values,
+            clean=refined.clean,
+            directions=params.directions,
+        ):
+            return refined.clean
+    return _solve_and_refine(
+        native_values=values,
+        working_values=values,
+        mu1=params.mu1,
+        mu2=params.mu2,
+        directions=params.directions,
+        proj=proj,
+    ).clean
 
 
 def _has_stripe_evidence(params: AdaptiveParams) -> bool:

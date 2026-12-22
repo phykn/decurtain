@@ -1,5 +1,13 @@
 import torch
 
+DIRECTION_STEPS = {
+    0: (1, 0),
+    1: (2, 1),
+    2: (1, 1),
+    3: (2, -1),
+    4: (1, -1),
+}
+
 
 def forward_diff(
     x: torch.Tensor,
@@ -20,17 +28,9 @@ def dir_diff(
     mode: int,
     out: torch.Tensor,
 ) -> None:
+    ahead, base = _split_along(x, mode)
     out.zero_()
-    if mode == 0:
-        torch.sub(x[:, 1:, :], x[:, :-1, :], out=out[:, :-1, :])
-    elif mode == 1:
-        torch.sub(x[:, 2:, 1:], x[:, :-2, :-1], out=out[:, :-2, :-1])
-    elif mode == 2:
-        torch.sub(x[:, 1:, 1:], x[:, :-1, :-1], out=out[:, :-1, :-1])
-    elif mode == 3:
-        torch.sub(x[:, 2:, :-1], x[:, :-2, 1:], out=out[:, :-2, 1:])
-    elif mode == 4:
-        torch.sub(x[:, 1:, :-1], x[:, :-1, 1:], out=out[:, :-1, 1:])
+    torch.sub(ahead, base, out=_split_along(out, mode)[1])
 
 
 def adjoint_1d(
@@ -61,18 +61,17 @@ def adjoint_dir(
     mode: int,
     scale: float,
 ) -> None:
-    if mode == 0:
-        target[:, 1:, :].sub_(q[:, :-1, :], alpha=scale)
-        target[:, :-1, :].add_(q[:, :-1, :], alpha=scale)
-    elif mode == 1:
-        target[:, 2:, 1:].sub_(q[:, :-2, :-1], alpha=scale)
-        target[:, :-2, :-1].add_(q[:, :-2, :-1], alpha=scale)
-    elif mode == 2:
-        target[:, 1:, 1:].sub_(q[:, :-1, :-1], alpha=scale)
-        target[:, :-1, :-1].add_(q[:, :-1, :-1], alpha=scale)
-    elif mode == 3:
-        target[:, 2:, :-1].sub_(q[:, :-2, 1:], alpha=scale)
-        target[:, :-2, 1:].add_(q[:, :-2, 1:], alpha=scale)
-    elif mode == 4:
-        target[:, 1:, :-1].sub_(q[:, :-1, 1:], alpha=scale)
-        target[:, :-1, 1:].add_(q[:, :-1, 1:], alpha=scale)
+    ahead, base = _split_along(target, mode)
+    source = _split_along(q, mode)[1]
+    ahead.sub_(source, alpha=scale)
+    base.add_(source, alpha=scale)
+
+
+def _split_along(x: torch.Tensor, mode: int) -> tuple[torch.Tensor, torch.Tensor]:
+    """Return views of the pixels one step ahead in a direction, and their bases."""
+    row_step, col_step = DIRECTION_STEPS[mode]
+    height, width = x.shape[-2:]
+    right, left = max(0, col_step), max(0, -col_step)
+    ahead = x[:, row_step:, right : width - left]
+    base = x[:, : height - row_step, left : width - right]
+    return ahead, base

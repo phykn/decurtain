@@ -3,6 +3,7 @@ from dataclasses import dataclass
 import numpy as np
 import torch
 
+from .analysis import extract_high_pass, make_analysis_tensor
 from .constants import ALL_DIRECTIONS, EPS, MIN_DIRECTION_SCORE, MU1_DENOMINATORS
 from .directions import (
     make_score_weights,
@@ -11,9 +12,8 @@ from .directions import (
     score_directions,
     select_directions,
 )
-from .analysis import extract_high_pass, make_analysis_tensor
-from .strength import estimate_strength
 from .profiles import MIN_PROFILE_REPETITION, measure_repetition
+from .strength import estimate_strength
 from .structure import (
     MIN_PROFILE_DISTRIBUTED_PARTICIPATION,
     measure_distributed_repetition,

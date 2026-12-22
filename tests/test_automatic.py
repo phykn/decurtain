@@ -6,6 +6,7 @@ import pytest
 import torch
 
 from decurtain.adaptive import AdaptiveParams, estimate_adaptive_params
+from decurtain.adaptive.analysis import extract_high_pass, make_analysis_tensor
 from decurtain.adaptive.constants import PARALLEL_OFFSETS
 from decurtain.adaptive.directions import (
     make_selection_weights,
@@ -13,7 +14,6 @@ from decurtain.adaptive.directions import (
     select_directions,
     supported_directions,
 )
-from decurtain.adaptive.analysis import extract_high_pass, make_analysis_tensor
 from decurtain.adaptive.profiles import make_profile, project
 from decurtain.adaptive.refine import RefineResult
 from decurtain.adaptive.strength import _measure_concentration
@@ -25,7 +25,6 @@ from decurtain.automatic import (
     automatic_clean,
 )
 from decurtain.preprocess import prepare_solver_gray, resize_to_shape
-
 
 ASSET_DIR = Path(__file__).resolve().parents[1] / "asset"
 

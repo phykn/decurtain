@@ -3,7 +3,6 @@ from pathlib import Path
 
 from decurtain import UniversalStripeRemover, decurtain, preprocess
 
-
 ROOT = Path(__file__).resolve().parents[1] / "src" / "decurtain"
 
 

@@ -44,18 +44,18 @@ def estimate_strength(
         selected_directions=selected_directions,
         direction_confidence=direction_confidence,
     )
-    stripe_coherence = _measure_stripe(
-        stripe_stats=stripe_stats,
-        selection_weights=stripe_weights,
+    stripe_coherence = _average_stats(
+        [stats.coherence for stats in stripe_stats], stripe_stats, stripe_weights
     )
     confidence = math.sqrt(direction_confidence * stripe_coherence)
-    stripe_amplitude = _measure_stripe_amplitude(
-        stripe_stats=stripe_stats,
-        selection_weights=stripe_weights,
+    stripe_amplitude = _average_stats(
+        [float(np.mean(stats.abs_values)) for stats in stripe_stats],
+        stripe_stats,
+        stripe_weights,
     )
     high_pass_amplitude = float(high_pass.abs().mean().item())
     relative_amplitude = stripe_amplitude / (high_pass_amplitude + EPS)
-    repetition = _measure_minimum_repetition(stripe_stats)
+    repetition = min((stats.repetition for stats in stripe_stats), default=0.0)
 
     mu2 = _estimate_mu2(
         stripe_stats=stripe_stats,
@@ -100,10 +100,13 @@ def _estimate_mu2(
 ) -> float:
     candidates = [1 / denominator for denominator in MU2_DENOMINATORS]
     risks = [
-        _measure_mu2_risk(
-            stripe_stats=stripe_stats,
-            selection_weights=selection_weights,
-            threshold=threshold,
+        _average_stats(
+            [
+                _measure_sure(stats.abs_values, threshold=threshold, sigma=stats.sigma)
+                for stats in stripe_stats
+            ],
+            stripe_stats,
+            selection_weights,
         )
         for threshold in candidates
     ]
@@ -115,34 +118,6 @@ def _estimate_mu2(
         if risk <= best_risk + EPS
     ]
     return max(tied)
-
-
-def _measure_mu2_risk(
-    *,
-    stripe_stats: list[_StripeStats],
-    selection_weights: np.ndarray,
-    threshold: float,
-) -> float:
-    risks = []
-    weights = []
-    for stats in stripe_stats:
-        risks.append(
-            _measure_sure(
-                stats.abs_values,
-                threshold=threshold,
-                sigma=stats.sigma,
-            )
-        )
-        weights.append(float(selection_weights[stats.mode]))
-
-    if not risks:
-        return 0.0
-
-    weight_array = np.array(weights, dtype=np.float64)
-    total_weight = float(weight_array.sum())
-    if total_weight > EPS:
-        return _average_weighted(risks, weight_array, total_weight)
-    return float(np.mean(risks))
 
 
 def _measure_sure(
@@ -191,52 +166,17 @@ def _measure_entropy(weights: np.ndarray) -> float:
     return min(1.0, max(0.0, entropy / math.log(len(weights))))
 
 
-def _measure_stripe(
-    *,
-    stripe_stats: list[_StripeStats],
-    selection_weights: np.ndarray,
-) -> float:
-    coherences = [stats.coherence for stats in stripe_stats]
-    weights = []
-    for stats in stripe_stats:
-        weights.append(float(selection_weights[stats.mode]))
-
-    if not coherences:
-        return 0.0
-
-    weight_array = np.array(weights, dtype=np.float64)
-    total_weight = float(weight_array.sum())
-    if total_weight > EPS:
-        return _average_weighted(coherences, weight_array, total_weight)
-    return float(np.mean(coherences))
-
-
-def _measure_stripe_amplitude(
-    *,
-    stripe_stats: list[_StripeStats],
-    selection_weights: np.ndarray,
-) -> float:
-    amplitudes = [float(np.mean(stats.abs_values)) for stats in stripe_stats]
-    weights = [float(selection_weights[stats.mode]) for stats in stripe_stats]
-    if not amplitudes:
-        return 0.0
-
-    weight_array = np.array(weights, dtype=np.float64)
-    total_weight = float(weight_array.sum())
-    if total_weight > EPS:
-        return _average_weighted(amplitudes, weight_array, total_weight)
-    return float(np.mean(amplitudes))
-
-
-def _measure_minimum_repetition(stripe_stats: list[_StripeStats]) -> float:
-    if not stripe_stats:
-        return 0.0
-    return min(stats.repetition for stats in stripe_stats)
-
-
-def _average_weighted(
+def _average_stats(
     values: list[float],
-    weights: np.ndarray,
-    total_weight: float,
+    stripe_stats: list[_StripeStats],
+    selection_weights: np.ndarray,
 ) -> float:
+    if not values:
+        return 0.0
+    weights = np.array(
+        [selection_weights[stats.mode] for stats in stripe_stats], dtype=np.float64
+    )
+    total_weight = float(weights.sum())
+    if total_weight <= EPS:
+        return float(np.mean(values))
     return float(np.sum(weights * np.array(values, dtype=np.float64)) / total_weight)

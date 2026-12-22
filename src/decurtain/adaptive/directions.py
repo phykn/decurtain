@@ -1,10 +1,9 @@
 import numpy as np
 import torch
 
-from .constants import ALL_DIRECTIONS, CROSS_OFFSETS, EPS, PARALLEL_OFFSETS
 from .analysis import extract_high_pass
+from .constants import ALL_DIRECTIONS, CROSS_OFFSETS, EPS, PARALLEL_OFFSETS
 from .profiles import measure_shrinkage
-
 
 DIRECTION_COVERAGE_BANDS = 4
 MIN_DIRECTION_BAND_SCORE_RATIO = 0.05
