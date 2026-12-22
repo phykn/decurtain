@@ -4,8 +4,8 @@ import warnings
 import numpy as np
 import pytest
 
-import decurtain.ops as destripe_ops
-from decurtain import destripe, preprocess
+import decurtain.ops as decurtain_ops
+from decurtain import decurtain, preprocess
 
 
 @pytest.fixture()
@@ -19,9 +19,9 @@ def gray_image() -> np.ndarray:
     return np.clip(base + stripe + rng.normal(0, 0.01, base.shape), 0, 1)
 
 
-class TestDestripe:
-    def test_destripe_has_only_automatic_options(self) -> None:
-        signature = inspect.signature(destripe)
+class TestDecurtain:
+    def test_decurtain_has_only_automatic_options(self) -> None:
+        signature = inspect.signature(decurtain)
 
         assert tuple(signature.parameters) == ("image", "process_size", "proj")
 
@@ -42,7 +42,7 @@ class TestDestripe:
     )
     def test_removed_wrapper_arguments_raise_type_error(self, old_name: str) -> None:
         with pytest.raises(TypeError):
-            destripe(np.ones((8, 8)), **{old_name: 1})
+            decurtain(np.ones((8, 8)), **{old_name: 1})
 
     def test_wrapper_forwards_native_gray_and_process_size_once(
         self,
@@ -59,10 +59,10 @@ class TestDestripe:
             calls.append((gray.shape, process_size, proj))
             return type("Result", (), {"clean": gray - 0.1})()
 
-        monkeypatch.setattr(destripe_ops, "automatic_clean", fake_automatic_clean)
+        monkeypatch.setattr(decurtain_ops, "automatic_clean", fake_automatic_clean)
 
         image = np.linspace(0.0, 1.0, 12 * 18).reshape(12, 18)
-        result = destripe(image, process_size=9, proj=False)
+        result = decurtain(image, process_size=9, proj=False)
 
         assert calls == [((12, 18), 9, False)]
         assert result.shape == image.shape
@@ -81,10 +81,10 @@ class TestDestripe:
             seen["maximum"] = float(gray.max())
             return type("Result", (), {"clean": gray.copy()})()
 
-        monkeypatch.setattr(destripe_ops, "automatic_clean", fake_automatic_clean)
+        monkeypatch.setattr(decurtain_ops, "automatic_clean", fake_automatic_clean)
 
         image = np.linspace(20.0, 120.0, 16 * 16, dtype=np.float32).reshape(16, 16)
-        result = destripe(image)
+        result = decurtain(image)
 
         assert seen == {
             "dtype": np.dtype(np.float64),
@@ -118,12 +118,12 @@ class TestDestripe:
         ) -> object:
             return type("Result", (), {"clean": gray.copy()})()
 
-        monkeypatch.setattr(destripe_ops, "automatic_clean", fake_automatic_clean)
+        monkeypatch.setattr(decurtain_ops, "automatic_clean", fake_automatic_clean)
         image = np.array([values, values], dtype=dtype)
 
         with warnings.catch_warnings():
             warnings.simplefilter("error")
-            result = destripe(image)
+            result = decurtain(image)
 
         assert result.dtype == image.dtype
         assert np.array_equal(result, image)
@@ -143,7 +143,7 @@ class TestDestripe:
             clean[1, 0] = max(0.0, clean[1, 0] - 0.1)
             return type("Result", (), {"clean": clean})()
 
-        monkeypatch.setattr(destripe_ops, "automatic_clean", fake_automatic_clean)
+        monkeypatch.setattr(decurtain_ops, "automatic_clean", fake_automatic_clean)
         image = np.array(
             [[info.min, info.max], [info.max // 2, info.min]],
             dtype=dtype,
@@ -151,7 +151,7 @@ class TestDestripe:
 
         with warnings.catch_warnings():
             warnings.simplefilter("error")
-            result = destripe(image)
+            result = decurtain(image)
 
         assert result[0, 1] == info.max
         assert result[0, 1] != info.min
@@ -172,7 +172,7 @@ class TestDestripe:
             clean[1, 0] -= 0.1
             return type("Result", (), {"clean": clean})()
 
-        monkeypatch.setattr(destripe_ops, "automatic_clean", fake_automatic_clean)
+        monkeypatch.setattr(decurtain_ops, "automatic_clean", fake_automatic_clean)
         image = np.array(
             [[-1e308, 1e308], [-5e307, 5e307]],
             dtype=np.float64,
@@ -180,7 +180,7 @@ class TestDestripe:
 
         with warnings.catch_warnings():
             warnings.simplefilter("error")
-            result = destripe(image)
+            result = decurtain(image)
 
         assert seen == {"minimum": 0.0, "maximum": 1.0}
         assert np.isfinite(result).all()
@@ -189,7 +189,7 @@ class TestDestripe:
         assert result[1, 0] == pytest.approx(-7e307)
 
     def test_grayscale_float64(self, gray_image: np.ndarray) -> None:
-        result = destripe(gray_image)
+        result = decurtain(gray_image)
 
         assert result.shape == gray_image.shape
         assert result.dtype == gray_image.dtype
@@ -209,10 +209,10 @@ class TestDestripe:
             calls.append((gray.shape, process_size))
             return type("Result", (), {"clean": gray - 0.25})()
 
-        monkeypatch.setattr(destripe_ops, "automatic_clean", fake_automatic_clean)
+        monkeypatch.setattr(decurtain_ops, "automatic_clean", fake_automatic_clean)
 
         image = np.linspace(0.0, 1.0, 16 * 20, dtype=np.float64).reshape(16, 20)
-        result = destripe(image, process_size=10, proj=False)
+        result = decurtain(image, process_size=10, proj=False)
 
         assert calls == [((16, 20), 10)]
         assert result.shape == image.shape
@@ -236,10 +236,10 @@ class TestDestripe:
             calls.append(process_size)
             return type("Result", (), {"clean": gray.copy()})()
 
-        monkeypatch.setattr(destripe_ops, "automatic_clean", fake_automatic_clean)
+        monkeypatch.setattr(decurtain_ops, "automatic_clean", fake_automatic_clean)
 
         image = np.random.default_rng(24).random((80, 100))
-        result = destripe(image, process_size=process_size)
+        result = decurtain(image, process_size=process_size)
 
         assert calls == [process_size]
         assert result.shape == image.shape
@@ -287,10 +287,10 @@ class TestDestripe:
         ) -> object:
             return type("Result", (), {"clean": gray - 0.125})()
 
-        monkeypatch.setattr(destripe_ops, "automatic_clean", fake_automatic_clean)
+        monkeypatch.setattr(decurtain_ops, "automatic_clean", fake_automatic_clean)
 
         image = np.linspace(0.0, 1.0, 12 * 18 * 3, dtype=np.float64).reshape(12, 18, 3)
-        result = destripe(image, process_size=9, proj=False)
+        result = decurtain(image, process_size=9, proj=False)
 
         assert result.shape == image.shape
         assert np.allclose(result, image - 0.125)
@@ -307,11 +307,11 @@ class TestDestripe:
             calls.append(proj)
             return type("Result", (), {"clean": gray - 0.75})()
 
-        monkeypatch.setattr(destripe_ops, "automatic_clean", fake_automatic_clean)
+        monkeypatch.setattr(decurtain_ops, "automatic_clean", fake_automatic_clean)
 
         image = np.linspace(0.0, 1.0, 8 * 8).reshape(8, 8)
-        projected = destripe(image, proj=True)
-        unprojected = destripe(image, proj=False)
+        projected = decurtain(image, proj=True)
+        unprojected = decurtain(image, proj=False)
 
         assert calls == [True, False]
         assert projected.min() >= 0.0
@@ -321,28 +321,28 @@ class TestDestripe:
     @pytest.mark.parametrize("process_size", [0, -1, 1.1, float("nan"), True])
     def test_invalid_process_size(self, process_size: object) -> None:
         with pytest.raises(ValueError, match="process_size"):
-            destripe(
+            decurtain(
                 np.random.default_rng(21).random((8, 8)),
                 process_size=process_size,  # type: ignore[arg-type]
             )
 
     def test_grayscale_uint8(self) -> None:
         image = (np.random.default_rng(1).random((32, 32)) * 255).astype(np.uint8)
-        result = destripe(image)
+        result = decurtain(image)
 
         assert result.dtype == np.uint8
         assert result.shape == image.shape
 
     def test_rgb(self) -> None:
         image = np.random.default_rng(2).random((32, 32, 3)).astype(np.float64)
-        result = destripe(image)
+        result = decurtain(image)
 
         assert result.shape == image.shape
         assert result.dtype == image.dtype
 
     def test_single_channel(self) -> None:
         image = np.random.default_rng(4).random((32, 32, 1)).astype(np.float32)
-        result = destripe(image)
+        result = decurtain(image)
 
         assert result.shape == image.shape
         assert result.dtype == image.dtype
@@ -354,10 +354,10 @@ class TestDestripe:
         def fail_automatic_clean(*_: object, **__: object) -> object:
             raise AssertionError("automatic_clean should not run for a constant image")
 
-        monkeypatch.setattr(destripe_ops, "automatic_clean", fail_automatic_clean)
+        monkeypatch.setattr(decurtain_ops, "automatic_clean", fail_automatic_clean)
 
         image = np.full((32, 32), 128, dtype=np.uint8)
-        result = destripe(image)
+        result = decurtain(image)
 
         assert np.array_equal(result, image)
         assert result is not image
@@ -375,10 +375,10 @@ class TestDestripe:
             seen["maximum"] = float(gray.max())
             return type("Result", (), {"clean": gray.copy()})()
 
-        monkeypatch.setattr(destripe_ops, "automatic_clean", fake_automatic_clean)
+        monkeypatch.setattr(decurtain_ops, "automatic_clean", fake_automatic_clean)
         image = np.linspace(2e-13, 7e-13, 8 * 8, dtype=np.float64).reshape(8, 8)
 
-        result = destripe(image)
+        result = decurtain(image)
 
         assert seen == {"minimum": 0.0, "maximum": 1.0}
         assert np.array_equal(result, image)
@@ -393,7 +393,7 @@ class TestDestripe:
     )
     def test_invalid_shape(self, image: np.ndarray) -> None:
         with pytest.raises(ValueError, match="shape"):
-            destripe(image)
+            decurtain(image)
 
     @pytest.mark.parametrize(
         "image",
@@ -404,18 +404,18 @@ class TestDestripe:
     )
     def test_invalid_numeric_type(self, image: np.ndarray) -> None:
         with pytest.raises(ValueError, match="numeric"):
-            destripe(image)
+            decurtain(image)
 
     def test_invalid_non_finite(self) -> None:
         image = np.random.default_rng(11).random((8, 8))
         image[0, 0] = np.inf
 
         with pytest.raises(ValueError, match="NaN or Inf"):
-            destripe(image)
+            decurtain(image)
 
     def test_reproducible_output_for_fixed_input(self, gray_image: np.ndarray) -> None:
-        first = destripe(gray_image)
-        second = destripe(gray_image)
+        first = decurtain(gray_image)
+        second = decurtain(gray_image)
 
         assert np.allclose(first, second, atol=1e-8)
 
@@ -428,6 +428,6 @@ def test_integer_output_is_rounded_without_a_brightness_bias(
     offset = -110 if np.issubdtype(dtype, np.signedinteger) else 110
     image = (offset + 20 * (cols % 2) - 10).astype(dtype)
 
-    result = destripe(image)
+    result = decurtain(image)
 
     np.testing.assert_array_equal(result, np.full_like(image, offset))

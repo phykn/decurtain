@@ -38,7 +38,7 @@ class UniversalStripeRemover:
         proj: bool = True,
         verbose: bool = False,
     ) -> torch.Tensor:
-        """Destripe a grayscale image or batch.
+        """Remove stripes from a grayscale image or batch.
 
         Args:
             image: Input tensor/array with shape ``(H, W)`` or ``(N, H, W)``.
@@ -97,7 +97,7 @@ class UniversalStripeRemover:
         verbose: bool = False,
         tile_mus: Sequence[tuple[float, float]] | None = None,
     ) -> torch.Tensor:
-        """Destripe a grayscale image tile-by-tile.
+        """Remove stripes from a grayscale image tile-by-tile.
 
         Args:
             image: Input tensor/array with shape ``(H, W)`` or ``(1, H, W)``.

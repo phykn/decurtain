@@ -27,18 +27,16 @@
 pip install decurtain
 ```
 
-Requires Python 3.10 or later. The package is installed as `decurtain` and imported
-as `destripe`. If you have the older `destripe` package, run `pip uninstall destripe`
-first, because both provide the same module.
+Requires Python 3.10 or later.
 
 ## Quick start
 
 ```python
 import cv2
-from decurtain import destripe
+from decurtain import decurtain
 
 image = cv2.imread("sem.tif", cv2.IMREAD_UNCHANGED)
-clean = destripe(image)
+clean = decurtain(image)
 cv2.imwrite("clean.tif", clean)
 ```
 
@@ -61,7 +59,7 @@ about 27 or 45 degrees to either side. Rotate the image for horizontal ones:
 ```python
 import numpy as np
 
-clean = np.rot90(destripe(np.rot90(image)), -1)
+clean = np.rot90(decurtain(np.rot90(image)), -1)
 ```
 
 **Speed.** On a CPU, a 2048 by 2048 image can take about a minute. Time and memory
@@ -69,14 +67,14 @@ grow with the pixel count.
 
 ## Limitations
 
-- Run `destripe` only on images that contain stripes, not over a mixed batch.
+- Run `decurtain` only on images that contain stripes, not over a mixed batch.
   Clean images can be mistaken for striped ones and changed noticeably,
   especially photos, bold text, aligned fibers, milled grooves, and other
   directional texture.
 - Fine texture is softened along with the stripes. When the stripes are fainter
   than the texture, the result can be further from the true scene than the input.
 - When stripes run in several directions, one call usually removes only the
-  strongest. Call `destripe` again on the result to remove the next one.
+  strongest. Call `decurtain` again on the result to remove the next one.
 - Grain edges can add a false diagonal direction. When that happens next to a
   sharp vertical boundary, the image is returned unchanged; moving the crop by a
   few pixels usually helps.
@@ -119,19 +117,6 @@ in row-major order, and blends their overlap into an `(H, W)` result.
 
 Mode `0` targets vertical stripes; modes `1` through `4` target the supported
 diagonal directions. Passing `directions=None` uses all five modes.
-
-## Upgrading from decurtain 0.1.x
-
-Version 0.2 changes the public API:
-
-- `destripe()` now estimates its parameters. It accepts only `process_size` and
-  `proj`, both keyword-only. `mu1`, `mu2`, `iterations`, `tol`, `tiles`,
-  `overlap`, `device`, and `verbose` were removed. Use
-  `UniversalStripeRemover` to control the solver explicitly.
-- `UniversalStripeRemover.process()` and `process_tiled()` no longer accept
-  `tol`; the solver always runs the requested number of iterations.
-- Python 3.9 is no longer supported, and `opencv-python-headless` is a new
-  dependency.
 
 ## Citation
 

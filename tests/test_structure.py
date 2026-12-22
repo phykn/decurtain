@@ -1,7 +1,7 @@
 import inspect
 from pathlib import Path
 
-from decurtain import UniversalStripeRemover, destripe, preprocess
+from decurtain import UniversalStripeRemover, decurtain, preprocess
 
 
 ROOT = Path(__file__).resolve().parents[1] / "src" / "decurtain"
@@ -18,7 +18,7 @@ def test_declared_python_version_matches_annotation_syntax() -> None:
 
 
 def test_public_api_stays_small_and_stable() -> None:
-    assert tuple(inspect.signature(destripe).parameters) == (
+    assert tuple(inspect.signature(decurtain).parameters) == (
         "image",
         "process_size",
         "proj",

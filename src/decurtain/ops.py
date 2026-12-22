@@ -7,7 +7,7 @@ from .preprocess import (
 )
 
 
-def destripe(
+def decurtain(
     image: np.ndarray,
     *,
     process_size: int | None = None,
@@ -27,7 +27,7 @@ def destripe(
         proj: Project output to the input intensity range.
 
     Returns:
-        Destriped image with the same shape and dtype.
+        Cleaned image with the same shape and dtype.
     """
     input_array = np.asarray(image)
     if not np.issubdtype(input_array.dtype, np.number) or np.iscomplexobj(input_array):
