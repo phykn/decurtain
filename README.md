@@ -15,7 +15,7 @@
 </p>
 <p align="center"><sub>FIB-SEM of an NMC811 battery electrode, default settings. Data: Donoghue et al., <a href="https://doi.org/10.5281/zenodo.17176807">Battery Imaging Library</a>, CC BY 4.0; cropped, processed and labeled.</sub></p>
 
-- **No tuning**: stripe direction and strength are estimated from the image
+- **No tuning**: stripe angle and strength are estimated from the image
 - **No training data or model weights**: a variational method, not a neural network
 - **Drop-in**: NumPy array in, same shape and dtype out, for grayscale and RGB
 - **Large frames**: finds curtaining that changes from grain to grain
@@ -53,8 +53,12 @@ rounded to the nearest level.
 | `process_size` | `None` | Long-edge size for a smaller, faster solve. `None` uses the original resolution. Fine stripes are still solved at full size. |
 | `proj` | `True` | Clip the result to the valid range. Set `False` for unclipped floating output. |
 
-**Horizontal stripes.** Stripes are detected when they are vertical, or tilted by
-about 27 or 45 degrees to either side. Rotate the image for horizontal ones:
+**Stripe angle.** Faint stripes are found at any angle in images of about 200 pixels
+a side or more. In smaller images the faintest are missed. Three cases still need
+stripes that are vertical, or tilted by about 27 or 45 degrees to either side: a few
+strong streaks far apart, stripes about as strong as the contrast between grains, and
+images under 96 pixels a side, where the stripes must also be clearly stronger than
+the noise. Rotate the image for horizontal ones:
 
 ```python
 import numpy as np
@@ -62,28 +66,33 @@ import numpy as np
 clean = np.rot90(decurtain(np.rot90(image)), -1)
 ```
 
-**Speed.** On a CPU, a 2048 by 2048 image can take about a minute. Time and memory
-grow with the pixel count.
+**Speed.** On a CPU, a 2048 by 2048 image takes a few seconds, and up to about two
+minutes when the stripes change from grain to grain. Time and memory grow with the
+pixel count.
 
 ## Limitations
 
-- Run `decurtain` only on images that contain stripes, not over a mixed batch.
-  Clean images can be mistaken for striped ones and changed noticeably,
-  especially photos, bold text, aligned fibers, milled grooves, and other
-  directional texture.
+- Images of grains and pores without stripes normally come back unchanged. Photos,
+  text, aligned fibers, long parallel grains, milled grooves, and other parallel lines
+  can still be mistaken for stripes, so run `decurtain` only on images that contain
+  stripes.
 - Fine texture is softened along with the stripes. When the stripes are fainter
   than the texture, the result can be further from the true scene than the input.
-- When stripes run in several directions, one call usually removes only the
-  strongest. Call `decurtain` again on the result to remove the next one.
-- Grain edges can add a false diagonal direction. When that happens next to a
-  sharp vertical boundary, the image is returned unchanged; moving the crop by a
-  few pixels usually helps.
-- Stripes much wider than about 8 pixels are treated as scene content.
-- Faint stripes may be left in place. If the output equals the input, no stripes
-  were accepted: try a smaller crop, or set the direction yourself with
+- Narrow pores are kept, though under strong stripes those along them can lose about a
+  tenth of their depth. Strong stripes that fade along their length are removed only in
+  part, because their dark sections look like such pores.
+- Long bright rims along the stripes get a little darker, most of all when the stripes
+  change from grain to grain.
+- When stripes run in several directions, one call removes only the strongest. Call
+  `decurtain` again on the result to remove the next one. Two directions of similar
+  strength can both be left in place. If they are strong, set both yourself, for
+  example with `UniversalStripeRemover(directions=[0, 2])`.
+- Stripes much wider than about 12 pixels are treated as scene content.
+- The faintest stripes may be left in place. If the output equals the input, no
+  stripes were found: try a crop that they fill, or set the direction yourself with
   `UniversalStripeRemover(directions=[0])`.
-- Crop SEM frames to the milled face first. A data bar, the background, or a
-  black border can hide the stripes or keep most regions from showing them.
+- Crop SEM frames to the milled face first. A black border or a large empty area can
+  hide the stripes.
 - Masks of NumPy masked arrays are ignored.
 - A few extreme outlier pixels compress the normalized range and can hide the
   stripes. Clip them first.

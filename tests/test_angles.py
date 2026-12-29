@@ -1,0 +1,195 @@
+import numpy as np
+import pytest
+from sem_scene import (
+    SemScene,
+    make_sem_scene,
+    make_streaks,
+    make_stripes,
+    measure_across,
+)
+
+from decurtain import decurtain
+
+SEEDS = (0, 1)
+
+
+@pytest.mark.parametrize("seed", SEEDS)
+@pytest.mark.parametrize("angle", (-72, -38, -13, 8, 17, 33, 52, 64, 90))
+def test_faint_stripes_at_any_angle_are_removed(angle: float, seed: int) -> None:
+    scene = make_sem_scene(seed).image
+    target = _to_uint8(scene)
+    # Half as strong as the noise.
+    stripes = make_stripes(seed, scene.shape, angle, strength=0.01)
+    striped = _to_uint8(scene + stripes)
+
+    clean = decurtain(striped)
+
+    assert _get_error(clean, target) < 0.8 * _get_error(striped, target)
+
+
+@pytest.mark.parametrize("seed", SEEDS)
+@pytest.mark.parametrize("angle", (-70, 0, 12, 45))
+def test_faint_stripes_in_small_images_are_removed(angle: float, seed: int) -> None:
+    scene = make_sem_scene(seed, (128, 128)).image
+    target = _to_uint8(scene)
+    stripes = make_stripes(seed, scene.shape, angle, strength=0.015)
+    striped = _to_uint8(scene + stripes)
+
+    clean = decurtain(striped)
+
+    assert _get_error(clean, target) < 0.8 * _get_error(striped, target)
+
+
+@pytest.mark.parametrize("angle", (-70, 0, 12))
+def test_strong_stripes_are_removed_further(angle: float) -> None:
+    ratios = []
+    for seed in range(4):
+        scene = make_sem_scene(seed).image
+        target = _to_uint8(scene)
+        stripes = make_stripes(seed, scene.shape, angle, strength=0.1)
+        striped = _to_uint8(scene + stripes)
+
+        clean = decurtain(striped)
+
+        ratios.append(_get_error(clean, target) / _get_error(striped, target))
+
+    # One round of averages leaves more than 0.4.
+    assert np.mean(ratios) < 0.38
+
+
+@pytest.mark.parametrize("seed", SEEDS)
+@pytest.mark.parametrize("angle", (-70, 12))
+def test_tilted_stripes_that_differ_in_every_grain_are_removed(
+    angle: float,
+    seed: int,
+) -> None:
+    scene = make_sem_scene(seed, pore_angle=angle, noise=0.01)
+    target = _to_uint8(scene.image)
+    stripes = make_stripes(
+        seed, target.shape, angle, strength=0.08, grains=scene.grains
+    )
+    striped = _to_uint8(scene.image + stripes)
+
+    clean = decurtain(striped)
+
+    # Averaging alone leaves more than this, and the solver alone fills the pores.
+    assert _get_error(clean, target) < 0.8 * _get_error(striped, target)
+    assert abs(_get_pore_change(clean, scene, target)) < 25
+
+
+@pytest.mark.parametrize("angle", (0, 26.565, 45, -26.565, -45))
+def test_strong_streaks_along_the_solver_directions_are_removed(angle: float) -> None:
+    for seed in range(4):
+        scene = make_sem_scene(seed).image
+        target = _to_uint8(scene)
+        striped = _to_uint8(scene + make_streaks(seed, scene.shape, angle))
+
+        clean = decurtain(striped)
+
+        assert _get_error(clean, target) < 0.85 * _get_error(striped, target)
+
+
+@pytest.mark.parametrize("seed", SEEDS)
+@pytest.mark.parametrize("angle", (0, 17, 26.565, 45, 90))
+def test_narrow_pores_along_the_stripes_keep_their_depth(
+    angle: float,
+    seed: int,
+) -> None:
+    scene = make_sem_scene(seed, pore_angle=angle)
+    target = _to_uint8(scene.image)
+    stripes = make_stripes(seed, target.shape, angle, strength=0.015)
+    striped = _to_uint8(scene.image + stripes)
+
+    clean = decurtain(striped)
+
+    assert _get_error(clean, target) < 0.8 * _get_error(striped, target)
+    assert abs(_get_pore_change(clean, scene, target)) < 5
+
+
+@pytest.mark.parametrize("seed", SEEDS)
+@pytest.mark.parametrize("angle", (-38, 0, 12, 64))
+@pytest.mark.parametrize(
+    ("pore_width", "strength", "is_uneven"),
+    (((14, 22), 0.02, True), ((9, 14), 0.05, False)),
+)
+def test_wide_pores_along_the_stripes_keep_their_depth(
+    pore_width: tuple[int, int],
+    strength: float,
+    is_uneven: bool,
+    angle: float,
+    seed: int,
+) -> None:
+    scene = make_sem_scene(seed, pore_angle=angle, pore_width=pore_width, noise=0.01)
+    target = _to_uint8(scene.image)
+    grains = scene.grains if is_uneven else None
+    stripes = make_stripes(seed, target.shape, angle, strength=strength, grains=grains)
+    striped = _to_uint8(scene.image + stripes)
+
+    clean = decurtain(striped)
+
+    # The solver takes these pores for stripes and fills them.
+    assert _get_error(clean, target) < 0.95 * _get_error(striped, target)
+    assert abs(_get_pore_change(clean, scene, target)) < 5
+
+
+@pytest.mark.parametrize("pore_angle", (None, 0, 17, 26.565, 45, 90))
+def test_stripe_free_scenes_stay_identical(pore_angle: float | None) -> None:
+    for seed in range(6):
+        image = _to_uint8(make_sem_scene(seed, pore_angle=pore_angle).image)
+
+        np.testing.assert_array_equal(decurtain(image), image)
+
+
+@pytest.mark.parametrize("side", (48, 80))
+def test_small_stripe_free_scenes_stay_identical(side: int) -> None:
+    for seed in range(6):
+        image = _to_uint8(make_sem_scene(seed, (side, side)).image)
+
+        np.testing.assert_array_equal(decurtain(image), image)
+
+
+@pytest.mark.parametrize("angle", (0, 30, 45))
+@pytest.mark.parametrize("feature", ("crack", "boundary"))
+def test_long_straight_features_stay_identical(feature: str, angle: float) -> None:
+    for seed in range(3):
+        scene = make_sem_scene(seed).image
+        across = measure_across(scene.shape, angle)
+        across -= np.median(across)
+        if feature == "crack":
+            scene -= 0.25 * np.exp(-((across / 1.5) ** 2))
+        else:
+            scene *= np.where(across > 0, 1.0, 0.6)
+        image = _to_uint8(scene)
+
+        np.testing.assert_array_equal(decurtain(image), image)
+
+
+def test_tilted_stripes_leave_colors_unchanged() -> None:
+    scene = make_sem_scene(0).image
+    stripes = make_stripes(0, scene.shape, 17, strength=0.01)
+    tint = np.array([0.0, -0.05, 0.05])
+    target = _to_uint8(scene[..., None] + tint)
+    striped = _to_uint8((scene + stripes)[..., None] + tint)
+
+    clean = decurtain(striped)
+
+    assert clean.shape == striped.shape and clean.dtype == striped.dtype
+    assert _get_error(clean, target) < 0.8 * _get_error(striped, target)
+    inside = (striped > 20).all(axis=2) & (striped < 235).all(axis=2)
+    for channel in (1, 2):
+        before = striped[..., channel].astype(int) - striped[..., 0]
+        after = clean[..., channel].astype(int) - clean[..., 0]
+        assert np.abs(after - before)[inside].max() <= 1
+
+
+def _to_uint8(values: np.ndarray) -> np.ndarray:
+    return np.round(255 * np.clip(values, 0, 1)).astype(np.uint8)
+
+
+def _get_pore_change(clean: np.ndarray, scene: SemScene, target: np.ndarray) -> float:
+    """Return the mean change of the long pores, which are about 100 levels deep."""
+    return float((clean.astype(float) - target)[scene.long_pores].mean())
+
+
+def _get_error(image: np.ndarray, target: np.ndarray) -> float:
+    return float(np.sqrt(np.mean((image.astype(float) - target) ** 2)))

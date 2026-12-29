@@ -16,10 +16,11 @@ def decurtain(
     """Remove stripe noise from a NumPy image.
 
     Supports grayscale, single-channel, and RGB arrays. RGB stripes are
-    estimated from luma and subtracted from every channel. Stripes are
-    detected when vertical or tilted by about 27 or 45 degrees; rotate the image
-    first for other angles.
-    Use it on striped images only: directional scenes can be mistaken for stripes.
+    estimated from luma and subtracted from every channel. Faint stripes are
+    detected at any angle in images of about 200 pixels a side or more. Very small
+    images, very strong stripes, and a few strong streaks far apart need stripes
+    that are vertical or tilted by about 27 or 45 degrees.
+    Use it on striped images only: parallel lines can be mistaken for stripes.
 
     Args:
         image: Input image.

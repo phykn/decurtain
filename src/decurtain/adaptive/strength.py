@@ -75,7 +75,7 @@ def _make_stripe_stats(
         stripe_img = project(high_pass, mode)
         values = stripe_img.detach().cpu().numpy().reshape(-1)
         reliability = measure_shrinkage(high_pass, mode)
-        sigma = _estimate_sigma(values) * math.sqrt(
+        sigma = estimate_sigma(values) * math.sqrt(
             max(0.0, 1 - reliability * direction_confidence)
         )
         stripe_amp = float(stripe_img.abs().mean().item())
@@ -135,7 +135,7 @@ def _measure_sure(
     return float(np.mean(bias + 2 * sigma2 * degrees))
 
 
-def _estimate_sigma(values: np.ndarray) -> float:
+def estimate_sigma(values: np.ndarray) -> float:
     if values.size == 0:
         return EPS
 

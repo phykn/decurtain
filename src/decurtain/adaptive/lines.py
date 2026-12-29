@@ -1,0 +1,295 @@
+"""Find and remove faint stripes at any angle.
+
+A stripe keeps its brightness along its length, while grains, pores and noise do not.
+Pixels far apart along the stripes therefore stay alike, and averaging along the
+stripes leaves the stripes alone.
+"""
+
+import math
+
+import cv2
+import numpy as np
+import torch
+
+from .analysis import extract_high_pass
+from .constants import EPS, NORMAL_MAD_SCALE
+from .pores import MIN_STRIPE_COVERAGE, fill_narrow_pores
+from .strength import estimate_sigma
+
+MIN_SEARCH_SIDE = 96
+# The background keeps edges higher than this many standard deviations of the detail.
+# The search leaves out more around them, because their traces look like stripes.
+BACKGROUND_DIAMETER = 15
+SEARCH_LIMITS = {"tolerance": 2.0, "edge_width": 7}
+REMOVAL_LIMITS = {"tolerance": 3.0, "edge_width": 3}
+
+# With fewer usable pixels, a few that line up by chance decide the angle.
+MIN_USABLE_SHARE = 0.1
+# The search compares pixels from this distance up to half of the shorter side.
+MIN_DISTANCE = 16
+# In robust standard deviations over all angles. Without stripes, the best angle stays
+# below about 7 by chance.
+MIN_ANGLE_SCORE = 8.0
+# Regular arrays line up along several directions, and stripes along one.
+RIVAL_ANGLE = np.deg2rad(20.0)
+MAX_RIVAL_RATIO = 0.5
+# In layers and in long grains side by side, most edges run along one direction.
+EDGE_ANGLE = np.deg2rad(10.0)
+MAX_PARALLEL_EDGES = 0.5
+
+# A long window, relative to the line length, reveals the faintest stripes. A short
+# one, in pixels, follows stripes that change from grain to grain.
+LONGEST_WINDOW = 0.2
+SHORTEST_WINDOW = 16.0
+REMOVAL_PASSES = 3
+MIN_COVERAGE = 0.3
+# Share of the last and shortest window in what all windows remove.
+MIN_UNEVEN_SHARE = 0.25
+# Stripes cross the whole image. This is their strength in the weakest quarter of it,
+# relative to the strongest one.
+MIN_QUARTER_STRENGTH = 0.1
+GAIN_BANDS = 24
+
+# Strong stripes are several separate lines. A crack or a boundary is one, though it
+# marks the lines beside it too.
+MIN_STRONG_LINES = 3
+MIN_LINE_GAP = 16
+
+
+def average_faint_stripes(
+    values: np.ndarray,
+) -> tuple[np.ndarray, float | None, bool]:
+    """Return the image without faint stripes, their angle, and if they are uneven.
+
+    Uneven stripes change from grain to grain, and the averages leave some of them.
+    """
+    angle = find_stripe_angle(values)
+    if angle is None:
+        return values, None, False
+    clean, is_uneven = remove_stripes(values, angle)
+    if not is_uneven:
+        # The first round leaves up to half of strong stripes.
+        clean, _ = remove_stripes(clean, angle)
+    strengths = [
+        np.std(quarter)
+        for half in np.array_split(values - clean, 2)
+        for quarter in np.array_split(half, 2, axis=1)
+    ]
+    if min(strengths) < MIN_QUARTER_STRENGTH * max(strengths):
+        return values, None, False
+    return clean, angle, is_uneven
+
+
+def find_stripe_angle(values: np.ndarray) -> float | None:
+    """Return the angle of faint stripes in radians from vertical, or None.
+
+    Positive angles lean right going down, like the diagonal solver directions.
+    """
+    if min(values.shape) < MIN_SEARCH_SIDE:
+        return None
+    detail, usable = _isolate_faint_detail(values, **SEARCH_LIMITS)
+    if usable.mean() < MIN_USABLE_SHARE:
+        return None
+    # Along the image border, shading leaves a faint line in the detail.
+    margin = BACKGROUND_DIAMETER // 2
+    angles, scores = _score_angles(detail[margin:-margin, margin:-margin])
+    best = int(np.argmax(scores))
+    angle = float(angles[best])
+    is_elsewhere = np.abs(np.sin(angles - angle)) > np.sin(RIVAL_ANGLE)
+    if (
+        scores[best] < MIN_ANGLE_SCORE
+        or scores[is_elsewhere].max() > MAX_RIVAL_RATIO * scores[best]
+        or _has_parallel_edges(values, angle)
+    ):
+        return None
+    return angle
+
+
+def remove_stripes(values: np.ndarray, angle: float) -> tuple[np.ndarray, bool]:
+    height, width = values.shape
+    length = 1 / max(abs(math.cos(angle)) / height, abs(math.sin(angle)) / width)
+    clean = values
+    for window in np.geomspace(
+        LONGEST_WINDOW * length, SHORTEST_WINDOW, REMOVAL_PASSES
+    ):
+        detail, usable = _isolate_faint_detail(clean, **REMOVAL_LIMITS)
+        stripes = _average_along(detail, usable, angle, float(window))
+        clean = clean - stripes
+    return clean, bool(np.std(stripes) > MIN_UNEVEN_SHARE * np.std(values - clean))
+
+
+def has_strong_stripes(values: np.ndarray, angle: float) -> bool:
+    """Tell whether several lines differ from their surroundings along their length.
+
+    Grain edges, plates and pores end before that.
+    """
+    detail = extract_high_pass(torch.as_tensor(values, dtype=torch.float32)).numpy()
+    rows, cols = np.indices(values.shape)
+    lines = np.rint(cols * math.cos(angle) - rows * math.sin(angle)).astype(int)
+    lines = (lines - lines.min()).reshape(-1)
+    lengths = np.bincount(lines)
+    brighter = np.bincount(lines, (detail > 0).reshape(-1)) / lengths
+    darker = np.bincount(lines, (detail < 0).reshape(-1)) / lengths
+    is_strong = np.maximum(brighter, darker) >= MIN_STRIPE_COVERAGE
+    # The lines across the corners are too short to tell.
+    is_strong &= lengths >= lengths.max() / 2
+
+    count, last = 0, -MIN_LINE_GAP
+    for line in np.flatnonzero(is_strong):
+        if line - last >= MIN_LINE_GAP:
+            count, last = count + 1, line
+    return count >= MIN_STRONG_LINES
+
+
+def make_upright(values: np.ndarray, angle: float) -> np.ndarray:
+    """Shift the rows by whole pixels until the stripes stand upright.
+
+    Stripes flatter than 45 degrees need shifted columns, which become the rows.
+    """
+    is_flat, shifts = _get_row_shifts(values.shape, angle)
+    image = values.T if is_flat else values
+    width = image.shape[1]
+    cols = np.arange(width + shifts.max()) - shifts
+    return np.take_along_axis(image, np.clip(cols, 0, width - 1), axis=1)
+
+
+def undo_upright(
+    upright: np.ndarray,
+    angle: float,
+    shape: tuple[int, int],
+) -> np.ndarray:
+    is_flat, shifts = _get_row_shifts(shape, angle)
+    cols = np.arange(shape[0] if is_flat else shape[1]) + shifts
+    image = np.take_along_axis(upright, cols, axis=1)
+    return image.T if is_flat else image
+
+
+def _get_row_shifts(shape: tuple[int, int], angle: float) -> tuple[bool, np.ndarray]:
+    row_step, col_step = math.cos(angle), math.sin(angle)
+    is_flat = abs(col_step) > abs(row_step)
+    slope = row_step / col_step if is_flat else col_step / row_step
+    offsets = np.rint(np.arange(shape[1] if is_flat else shape[0]) * slope).astype(int)
+    return is_flat, (offsets.max() - offsets)[:, None]
+
+
+def _isolate_faint_detail(
+    values: np.ndarray,
+    *,
+    tolerance: float,
+    edge_width: int,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return the detail between pores and edges, and the pixels that it covers."""
+    filled = fill_narrow_pores(values)
+    background, edge_height = _smooth_between_edges(filled, tolerance)
+    usable = (filled == values) & (
+        _measure_local_range(background, edge_width) <= edge_height
+    )
+    # Single precision halves the memory of the Fourier transforms.
+    detail = (filled - background) * usable
+    return detail.astype(np.float32), usable.astype(np.float32)
+
+
+def _smooth_between_edges(
+    values: np.ndarray,
+    tolerance: float,
+) -> tuple[np.ndarray, float]:
+    """Return the smoothed image and the height of the edges that it keeps."""
+    image = values.astype(np.float32)
+    edge_height = tolerance * _measure_noise(image)
+    background = cv2.bilateralFilter(
+        image, BACKGROUND_DIAMETER, edge_height, BACKGROUND_DIAMETER / 3
+    )
+    return background, edge_height
+
+
+def _measure_noise(image: np.ndarray) -> float:
+    detail = np.abs(image - cv2.blur(image, (7, 7)))
+    return float(np.median(detail)) / NORMAL_MAD_SCALE
+
+
+def _measure_local_range(values: np.ndarray, size: int) -> np.ndarray:
+    kernel = np.ones((size, size), np.uint8)
+    return cv2.morphologyEx(values, cv2.MORPH_GRADIENT, kernel)
+
+
+def _score_angles(detail: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Score each angle by the products of pixels that lie apart along it."""
+    longest = min(detail.shape) // 2
+    size = [cv2.getOptimalDFTSize(side + longest) for side in detail.shape]
+    products = np.fft.irfft2(np.abs(np.fft.rfft2(detail, size)) ** 2, size)
+
+    angles, scores = [], []
+    # Steep angles step along the rows, and flat ones along the columns.
+    for table, (length, breadth), is_flat in (
+        (products, detail.shape, False),
+        (products.T, detail.shape[::-1], True),
+    ):
+        slopes = np.linspace(-1.0, 1.0, 4 * longest + 1)
+        offsets = np.arange(table.shape[1]) - table.shape[1] // 2
+        total, count = np.zeros_like(slopes), np.zeros_like(slopes)
+        for distance in range(MIN_DISTANCE, longest):
+            shifts = slopes * distance
+            total += np.interp(shifts, offsets, np.fft.fftshift(table[distance]))
+            count += (length - distance) * (breadth - np.abs(shifts))
+        angle = np.arctan(slopes)
+        angles.append(np.pi / 2 - angle if is_flat else angle)
+        scores.append(total / np.sqrt(count))
+
+    score = np.concatenate(scores)
+    score -= np.median(score)
+    return np.concatenate(angles), score / estimate_sigma(score)
+
+
+def _has_parallel_edges(values: np.ndarray, angle: float) -> bool:
+    """Tell whether most of the strong edges run along this angle."""
+    background, edge_height = _smooth_between_edges(values, SEARCH_LIMITS["tolerance"])
+    is_edge = _measure_local_range(background, 3) > edge_height
+    col_slope = cv2.Scharr(background, cv2.CV_32F, 1, 0)[is_edge]
+    row_slope = cv2.Scharr(background, cv2.CV_32F, 0, 1)[is_edge]
+    slope = np.hypot(row_slope, col_slope)
+    across = np.abs(col_slope * math.cos(angle) - row_slope * math.sin(angle))
+    is_parallel = across >= math.cos(EDGE_ANGLE) * slope
+    return bool(slope[is_parallel].sum() > MAX_PARALLEL_EDGES * slope.sum())
+
+
+def _average_along(
+    detail: np.ndarray,
+    usable: np.ndarray,
+    angle: float,
+    window: float,
+) -> np.ndarray:
+    """Average over a window along the stripes, as far as they exceed other detail."""
+    height, width = detail.shape
+    row_step, col_step = math.cos(angle), math.sin(angle)
+    size = [
+        cv2.getOptimalDFTSize(side + int(3 * window * abs(step)) + 1)
+        for side, step in ((height, row_step), (width, col_step))
+    ]
+    row_freq = np.fft.fftfreq(size[0]).astype(np.float32)[:, None]
+    col_freq = np.fft.rfftfreq(size[1]).astype(np.float32)[None, :]
+    along = np.abs(row_freq * row_step + col_freq * col_step) * window
+    across = np.abs(col_freq * row_step - row_freq * col_step)
+    smoothing = np.exp(-2.0 * (np.pi * along) ** 2)
+    spectrum = np.fft.rfft2(detail, size)
+
+    # Stripes appear only at their exact angle. Noise and scene detail are equally
+    # strong just beside it, which tells how much of each stripe width to trust.
+    power = np.abs(spectrum) ** 2
+    bands = np.linspace(0.0, 0.5, GAIN_BANDS + 1)
+
+    def average_power(selected: np.ndarray) -> np.ndarray:
+        widths = across[selected]
+        total, _ = np.histogram(widths, bands, weights=power[selected])
+        count, _ = np.histogram(widths, bands)
+        return total / np.maximum(count, 1)
+
+    at_angle = average_power(along < 0.1)
+    beside = average_power((along > 0.5) & (along < 1.0))
+    gain = np.clip(1.0 - beside / np.maximum(at_angle, EPS**2), 0.0, 1.0)
+    centers = (bands[1:] + bands[:-1]) / 2
+    weights = smoothing * np.interp(across, centers, gain, left=0.0)
+
+    average = np.fft.irfft2(spectrum * weights.astype(np.float32), size)
+    coverage = np.fft.irfft2(np.fft.rfft2(usable, size) * smoothing, size)
+    crop = np.s_[:height, :width]
+    return average[crop] / np.maximum(coverage[crop], MIN_COVERAGE)

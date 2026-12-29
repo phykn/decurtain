@@ -1,3 +1,4 @@
+import math
 import time
 from dataclasses import dataclass
 
@@ -6,7 +7,16 @@ import torch
 
 from .adaptive import AdaptiveParams, estimate_adaptive_params, estimate_tile_mus
 from .adaptive.analysis import extract_high_pass
+from .adaptive.constants import ALL_DIRECTIONS, PARALLEL_OFFSETS
 from .adaptive.drift import restore_scene_drift
+from .adaptive.lines import (
+    MIN_SEARCH_SIDE,
+    average_faint_stripes,
+    has_strong_stripes,
+    make_upright,
+    undo_upright,
+)
+from .adaptive.pores import fill_narrow_pores
 from .adaptive.profiles import MIN_PROFILE_REPETITION, project
 from .adaptive.refine import RefineResult, refine_clean
 from .adaptive.structure import extract_sparse_profile_structure
@@ -23,15 +33,21 @@ AUTOMATIC_RESIZED_REFINEMENT_PASSES = 8
 AUTOMATIC_CPU_MAX_PIXELS = 128 * 128
 AUTOMATIC_MIN_WORKING_REDUCTION = 0.2
 AUTOMATIC_MAX_RESIZED_RESIDUAL_RATIO = 0.5
-AUTOMATIC_MIN_STRIPE_EVIDENCE = 0.02
-AUTOMATIC_REGION_SIDE = 256
-AUTOMATIC_MIN_REGIONS = 4
+# Grains and pores alone rarely reach this.
+AUTOMATIC_MIN_STRIPE_EVIDENCE = 0.18
 
 
 @dataclass(frozen=True)
 class AutomaticResult:
+    """Clean image and the stripes that were removed.
+
+    ``angle`` is the angle of faint stripes in degrees from vertical. ``directions``
+    lists the solver directions, seen with those stripes turned upright.
+    """
+
     clean: np.ndarray
     directions: tuple[int, ...]
+    angle: float | None
     mu1: float
     mu2: float
     confidence: float
@@ -50,6 +66,7 @@ def automatic_clean(
         return AutomaticResult(
             clean=_clip_or_copy(values, proj),
             directions=(),
+            angle=None,
             mu1=0.25,
             mu2=0.01,
             confidence=0.0,
@@ -57,31 +74,46 @@ def automatic_clean(
         )
 
     started = time.perf_counter()
-    params = estimate_adaptive_params(values)
-    if not _has_stripe_evidence(params):
-        params = _estimate_regional_params(values) or params
-    prepared = None
-    if _has_stripe_evidence(params):
+    clean, angle, is_uneven = average_faint_stripes(values)
+    averaged_strength = float(np.std(values - clean))
+    if angle is not None:
+        values = make_upright(clean, angle)
+    # The solver takes narrow pores for stripes, so it works on an image without them.
+    # In a small image, a pore can be as long as the lines themselves.
+    if min(values.shape) >= MIN_SEARCH_SIDE:
+        values = fill_narrow_pores(values, ALL_DIRECTIONS)
+    params = (
+        estimate_adaptive_params(values)
+        if angle is None
+        else estimate_adaptive_params(values, fixed_directions=(0,))
+    )
+    directions = () if angle is None else (0,)
+    is_clear = _has_stripe_evidence(params, values)
+    if is_uneven or is_clear:
         prepared = _prepare_solver_input(
             values,
             directions=params.directions,
             proj=proj,
         )
-    if prepared is None:
-        clean, directions = values, ()
-    else:
-        solver_values, preserved_structure = prepared
-        directions = params.directions
-        solved = _solve_at_best_resolution(
-            solver_values,
-            params=params,
-            process_size=process_size_value,
-            proj=proj,
-        )
-        clean = solved + preserved_structure
+        if prepared is not None:
+            solver_values, preserved_structure = prepared
+            directions = params.directions
+            solved = _solve_at_best_resolution(
+                solver_values,
+                params=params,
+                process_size=process_size_value,
+                proj=proj,
+            )
+            change = solved + preserved_structure - values
+            if angle is not None:
+                change = undo_upright(change, angle, clean.shape)
+            # A solver that changes more than averaging did starts to remove the scene.
+            if is_clear or float(np.std(change)) <= averaged_strength:
+                clean = clean + change
     return AutomaticResult(
         clean=_clip_or_copy(clean, proj),
         directions=directions,
+        angle=None if angle is None else float(np.rad2deg(angle)),
         mu1=params.mu1,
         mu2=params.mu2,
         confidence=params.confidence,
@@ -131,46 +163,24 @@ def _solve_at_best_resolution(
     ).clean
 
 
-def _has_stripe_evidence(params: AdaptiveParams) -> bool:
+def _has_stripe_evidence(params: AdaptiveParams, values: np.ndarray) -> bool:
     return (
         bool(params.directions)
         and params.confidence >= AUTOMATIC_MIN_CONFIDENCE
-        and params.stripe_evidence >= AUTOMATIC_MIN_STRIPE_EVIDENCE
         and params.profile_repetition >= MIN_PROFILE_REPETITION
+        and (
+            params.stripe_evidence >= AUTOMATIC_MIN_STRIPE_EVIDENCE
+            or all(
+                has_strong_stripes(values, _get_mode_angle(mode))
+                for mode in params.directions
+            )
+        )
     )
 
 
-def _estimate_regional_params(values: np.ndarray) -> AdaptiveParams | None:
-    """Look for one stripe direction shared by most regions of a large image.
-
-    Curtaining that changes from grain to grain cancels out in line averages over
-    a large field of view, although every region shows it clearly.
-    """
-    row_count, col_count = (
-        max(1, round(side / AUTOMATIC_REGION_SIDE)) for side in values.shape
-    )
-    if row_count * col_count < AUTOMATIC_MIN_REGIONS:
-        return None
-    accepted: dict[int, list[AdaptiveParams]] = {}
-    for band in np.array_split(values, row_count, axis=0):
-        for region in np.array_split(band, col_count, axis=1):
-            params = estimate_adaptive_params(region)
-            if _has_stripe_evidence(params):
-                accepted.setdefault(params.directions[0], []).append(params)
-    if not accepted:
-        return None
-
-    mode, votes = max(accepted.items(), key=lambda item: len(item[1]))
-    if len(votes) <= row_count * col_count / 2:
-        return None
-    return AdaptiveParams(
-        directions=(mode,),
-        mu1=float(np.median([vote.mu1 for vote in votes])),
-        mu2=float(np.median([vote.mu2 for vote in votes])),
-        confidence=float(np.median([vote.confidence for vote in votes])),
-        stripe_evidence=float(np.median([vote.stripe_evidence for vote in votes])),
-        profile_repetition=min(vote.profile_repetition for vote in votes),
-    )
+def _get_mode_angle(mode: int) -> float:
+    row_step, col_step = PARALLEL_OFFSETS[mode]
+    return math.atan2(col_step, row_step)
 
 
 def _solve_and_refine(

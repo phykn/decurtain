@@ -14,6 +14,17 @@ def project(tensor: torch.Tensor, mode: int) -> torch.Tensor:
     return profile[inverse].reshape(tensor.shape)
 
 
+def project_quantile(tensor: torch.Tensor, mode: int, fraction: float) -> torch.Tensor:
+    values = tensor.reshape(-1)
+    line_index, line_count = _make_line_index(tensor.shape, mode, tensor.device)
+    order = torch.argsort(values)
+    order = order[torch.argsort(line_index[order], stable=True)]
+    counts = torch.bincount(line_index, minlength=line_count)
+    ranks = ((counts - 1).clamp(min=0) * fraction).long()
+    selected = torch.cumsum(counts, dim=0) - counts + ranks
+    return values[order][selected][line_index].reshape(tensor.shape)
+
+
 def measure_repetition(tensor: torch.Tensor, mode: int) -> float:
     profile, _ = make_profile(tensor, mode)
     return measure_profile_repetition(profile)
