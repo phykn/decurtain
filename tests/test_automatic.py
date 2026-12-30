@@ -15,15 +15,12 @@ from decurtain.adaptive.directions import (
     supported_directions,
 )
 from decurtain.adaptive.profiles import make_profile, project
-from decurtain.adaptive.refine import RefineResult
 from decurtain.adaptive.strength import _measure_concentration
 from decurtain.automatic import (
     AUTOMATIC_MIN_STRIPE_EVIDENCE,
-    _solve_and_refine,
     _working_result_is_safe,
     automatic_clean,
 )
-from decurtain.preprocess import prepare_solver_gray, resize_to_shape
 
 ASSET_DIR = Path(__file__).resolve().parents[1] / "asset"
 
@@ -261,7 +258,6 @@ def test_vertical_gradient_decision_is_resolution_invariant() -> None:
         params[1].stripe_evidence,
         rel=1e-4,
     )
-    assert all(item.profile_repetition < 1.0 for item in params)
     for image in images:
         assert estimate_adaptive_params(image).directions == ()
         result = automatic_clean(image, proj=True)
@@ -280,7 +276,6 @@ def test_smooth_stripe_repetition_is_resolution_invariant() -> None:
         params = estimate_adaptive_params(image)
 
         assert params.directions == (0,)
-        assert params.profile_repetition == 1.0
 
 
 @pytest.mark.parametrize(
@@ -310,7 +305,6 @@ def test_nonsmooth_repeated_stripes_are_not_treated_as_sparse_structure(
     params = estimate_adaptive_params(image)
 
     assert params.directions == (0,)
-    assert params.profile_repetition == 1.0
 
 
 def test_long_low_frequency_sawtooth_is_not_treated_as_sparse_structure() -> None:
@@ -322,7 +316,6 @@ def test_long_low_frequency_sawtooth_is_not_treated_as_sparse_structure() -> Non
     params = estimate_adaptive_params(image)
 
     assert params.directions == (0,)
-    assert params.profile_repetition == 1.0
 
 
 def test_native_analysis_preserves_narrow_high_resolution_stripes() -> None:
@@ -361,16 +354,14 @@ def test_aperiodic_stripes_have_distributed_profile_evidence() -> None:
     params = estimate_adaptive_params(image)
 
     assert params.directions == (0,)
-    assert params.profile_repetition == 1.0
     assert params.stripe_evidence >= AUTOMATIC_MIN_STRIPE_EVIDENCE
 
 
 @pytest.mark.parametrize("mode", range(5))
-def test_direction_coverage_preserves_all_supported_stripe_modes(mode: int) -> None:
+def test_analysis_finds_all_supported_stripe_modes(mode: int) -> None:
     params = estimate_adaptive_params(_make_directional_stripe(mode))
 
     assert params.directions == (mode,)
-    assert params.profile_repetition == 1.0
 
 
 def test_stripe_is_reselected_after_dominant_edge_is_rejected() -> None:
@@ -391,13 +382,12 @@ def test_stripe_is_reselected_after_dominant_edge_is_rejected() -> None:
     assert result_rms < input_rms
 
 
-def test_direction_coverage_preserves_stripe_under_strong_edge() -> None:
+def test_analysis_finds_stripe_under_strong_edge() -> None:
     image, _ = _make_multidirection_image(edge_amplitude=0.35)
 
     params = estimate_adaptive_params(image)
 
     assert params.directions == (0,)
-    assert params.profile_repetition == 1.0
 
 
 def test_nonrepeated_secondary_direction_is_not_sent_to_solver() -> None:
@@ -421,11 +411,8 @@ def test_automatic_preserves_sparse_structure_with_multiple_directions(
     image = _make_full_height_bars()
     params = AdaptiveParams(
         directions=(0, 2),
-        mu1=0.25,
-        mu2=1 / 300,
         confidence=1.0,
         stripe_evidence=1.0,
-        profile_repetition=1.0,
     )
     monkeypatch.setattr(
         "decurtain.automatic.estimate_adaptive_params",
@@ -444,7 +431,6 @@ def test_fixed_directions_are_not_refiltered_by_local_repetition() -> None:
     params = estimate_adaptive_params(image, fixed_directions=(1, 0))
 
     assert params.directions == (1, 0)
-    assert params.profile_repetition < 1.0
 
 
 def test_single_direction_concentration_is_fully_concentrated() -> None:
@@ -469,11 +455,8 @@ def test_working_size_keeps_native_analysis_and_bounds_solver(
     calls: dict[str, object] = {}
     params = AdaptiveParams(
         directions=(0,),
-        mu1=0.25,
-        mu2=1 / 90,
         confidence=1.0,
         stripe_evidence=1.0,
-        profile_repetition=1.0,
     )
 
     def fake_estimate(values: np.ndarray) -> AdaptiveParams:
@@ -500,10 +483,6 @@ def test_working_size_keeps_native_analysis_and_bounds_solver(
         lambda values, **_: (values, np.zeros_like(values)),
     )
     monkeypatch.setattr("decurtain.automatic.UniversalStripeRemover", FakeRemover)
-    monkeypatch.setattr(
-        "decurtain.automatic.refine_clean",
-        lambda **kwargs: RefineResult(clean=np.asarray(kwargs["clean"]), limited=False),
-    )
     monkeypatch.setattr(
         "decurtain.automatic._working_result_is_safe",
         lambda **_: True,
@@ -542,77 +521,6 @@ def test_resized_result_guard_compares_directional_amplitude() -> None:
 
     assert _working_result_is_safe(source=source, clean=improved, directions=(0,))
     assert not _working_result_is_safe(source=source, clean=amplified, directions=(0,))
-
-
-@pytest.mark.parametrize("cycles", (4, 8, 12))
-@pytest.mark.parametrize("proj", (False, True))
-def test_resized_refinement_cannot_reuse_its_own_correction(
-    monkeypatch: pytest.MonkeyPatch,
-    cycles: int,
-    proj: bool,
-) -> None:
-    cols = np.arange(128)[None, :]
-    source = np.full((96, 128), 0.4) + 0.03 * np.sin(2 * np.pi * cycles * cols / 128)
-    working = prepare_solver_gray(gray=source, process_size=64)
-
-    def solver_output(image: np.ndarray) -> np.ndarray:
-        phase = 2 * np.pi * cycles * np.arange(image.shape[1]) / image.shape[1]
-        return image - 0.001 * np.sin(phase)[None, :]
-
-    class FakeRemover:
-        def __init__(self, **_: object) -> None:
-            pass
-
-        def process(self, image: np.ndarray, **_: object) -> torch.Tensor:
-            return torch.as_tensor(solver_output(image))
-
-    monkeypatch.setattr("decurtain.automatic.UniversalStripeRemover", FakeRemover)
-    correction = resize_to_shape(
-        working - solver_output(working.astype(np.float32)),
-        shape=source.shape,
-    )
-    initial = source - correction
-
-    result = _solve_and_refine(
-        native_values=source,
-        working_values=working,
-        mu1=0.25,
-        mu2=1 / 300,
-        directions=(0,),
-        proj=proj,
-    )
-
-    initial_rms = float(np.sqrt(np.mean(correction**2)))
-    additional_rms = float(np.sqrt(np.mean((result.clean - initial) ** 2)))
-    assert additional_rms <= initial_rms + 1e-9
-
-
-def test_working_size_retries_natively_when_refinement_exhausts_budget(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    shapes = []
-    cols = np.arange(128)[None, :]
-    source = np.full((96, 128), 0.4) + 0.03 * np.sin(2 * np.pi * 8 * cols / 128)
-
-    class FakeRemover:
-        def __init__(self, **_: object) -> None:
-            pass
-
-        def process(self, image: np.ndarray, **_: object) -> torch.Tensor:
-            shapes.append(image.shape)
-            if image.shape == source.shape:
-                return torch.as_tensor(image)
-            phase = 2 * np.pi * 8 * np.arange(image.shape[1]) / image.shape[1]
-            return torch.as_tensor(image - 0.001 * np.sin(phase)[None, :])
-
-    monkeypatch.setattr("decurtain.automatic.UniversalStripeRemover", FakeRemover)
-    # Even an acceptable residual-energy score cannot override the exhausted budget.
-    monkeypatch.setattr("decurtain.automatic._working_result_is_safe", lambda **_: True)
-
-    result = automatic_clean(source, process_size=64, proj=True)
-
-    assert shapes == [(48, 64), (96, 128)]
-    np.testing.assert_allclose(result.clean, source, atol=1e-7)
 
 
 @pytest.mark.parametrize("mode", (1, 3))
@@ -668,8 +576,6 @@ def test_working_sizes_preserve_sample_detection_and_residual_quality() -> None:
         )
 
         assert result.directions == native.directions == (0,)
-        assert result.mu1 == native.mu1 == 0.25
-        assert result.mu2 == native.mu2
         assert result.clean.shape == normalized.shape
         assert np.isfinite(result.clean).all()
         correction_rms = float(np.sqrt(np.mean((normalized - result.clean) ** 2)))
@@ -689,6 +595,4 @@ def test_automatic_is_deterministic() -> None:
     second = automatic_clean(observed, proj=True)
 
     assert first.directions == second.directions
-    assert first.mu1 == second.mu1
-    assert first.mu2 == second.mu2
     np.testing.assert_array_equal(first.clean, second.clean)

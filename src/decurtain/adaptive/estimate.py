@@ -4,11 +4,10 @@ import numpy as np
 import torch
 
 from .analysis import extract_high_pass, make_analysis_tensor
-from .constants import ALL_DIRECTIONS, EPS, MIN_DIRECTION_SCORE, MU1
+from .constants import ALL_DIRECTIONS, EPS, MIN_DIRECTION_SCORE
 from .directions import (
     make_score_weights,
     make_selection_weights,
-    measure_direction_coverage,
     score_directions,
     select_directions,
 )
@@ -24,11 +23,8 @@ from .structure import (
 @dataclass(frozen=True)
 class AdaptiveParams:
     directions: tuple[int, ...]
-    mu1: float
-    mu2: float
     confidence: float
     stripe_evidence: float
-    profile_repetition: float
 
 
 def estimate_adaptive_params(
@@ -42,7 +38,7 @@ def estimate_adaptive_params(
     score_weights = make_score_weights(scores)
     selection_weights = make_selection_weights(scores)
     if fixed_directions is None:
-        selected, stripe_weights, repetitions = _select_repeated_directions(
+        selected, stripe_weights = _select_repeated_directions(
             analysis,
             high_pass,
             scores,
@@ -50,7 +46,7 @@ def estimate_adaptive_params(
     else:
         selected = fixed_directions
         stripe_weights = _restrict_weights(selection_weights, selected)
-    mu2, confidence, stripe_evidence, strength_repetition = estimate_strength(
+    confidence, stripe_evidence = estimate_strength(
         high_pass=high_pass,
         selected_directions=selected,
         supported_directions=tuple(scores),
@@ -58,18 +54,10 @@ def estimate_adaptive_params(
         selection_weights=selection_weights,
         stripe_weights=stripe_weights,
     )
-    profile_repetition = (
-        min((repetitions[mode] for mode in selected), default=0.0)
-        if fixed_directions is None
-        else strength_repetition
-    )
     return AdaptiveParams(
         directions=selected,
-        mu1=MU1,
-        mu2=mu2,
         confidence=confidence,
         stripe_evidence=stripe_evidence,
-        profile_repetition=profile_repetition,
     )
 
 
@@ -77,8 +65,7 @@ def _select_repeated_directions(
     analysis: torch.Tensor,
     high_pass: torch.Tensor,
     scores: dict[int, float],
-) -> tuple[tuple[int, ...], np.ndarray, dict[int, float]]:
-    repetitions = {}
+) -> tuple[tuple[int, ...], np.ndarray]:
     repeated_scores = {}
     for mode, score in scores.items():
         if score <= MIN_DIRECTION_SCORE:
@@ -89,22 +76,18 @@ def _select_repeated_directions(
             < MIN_PROFILE_DISTRIBUTED_PARTICIPATION
         ):
             continue
-        repetition = min(
-            max(
-                measure_distributed_repetition(profile),
-                measure_repetition(high_pass, mode),
-            ),
-            measure_direction_coverage(analysis, mode),
+        repetition = max(
+            measure_distributed_repetition(profile),
+            measure_repetition(high_pass, mode),
         )
         if repetition >= MIN_PROFILE_REPETITION:
             repeated_scores[mode] = score
-            repetitions[mode] = repetition
 
     if not repeated_scores:
-        return (), np.zeros(len(ALL_DIRECTIONS), dtype=np.float64), repetitions
+        return (), np.zeros(len(ALL_DIRECTIONS), dtype=np.float64)
 
     candidate_weights = make_selection_weights(repeated_scores)
-    return select_directions(candidate_weights), candidate_weights, repetitions
+    return select_directions(candidate_weights), candidate_weights
 
 
 def _restrict_weights(

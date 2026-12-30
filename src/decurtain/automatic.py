@@ -22,8 +22,7 @@ from .adaptive.lines import (
     undo_upright,
 )
 from .adaptive.pores import fill_narrow_pores
-from .adaptive.profiles import MIN_PROFILE_REPETITION, project
-from .adaptive.refine import RefineResult, refine_clean
+from .adaptive.profiles import project
 from .adaptive.structure import extract_sparse_profile_structure
 from .adaptive.whole_lines import has_fine_stripes, remove_whole_lines
 from .core import UniversalStripeRemover
@@ -34,14 +33,13 @@ from .preprocess import (
     validate_process_size,
 )
 
+AUTOMATIC_MU1 = 1 / 4
+AUTOMATIC_MU2 = 1 / 300
 AUTOMATIC_ITERATIONS = 500
-# Strong stripes in small images need more iterations, which take little time there.
-AUTOMATIC_SMALL_ITERATIONS = 1000
 # The squared norm of the operator on the stripes is 5, against 8 on the clean image.
 # That allows a dual step 8 / 5 times as long, which saves a third of the iterations.
 AUTOMATIC_STRIPE_SIGMA = 0.56
 AUTOMATIC_MIN_CONFIDENCE = 0.1
-AUTOMATIC_RESIZED_REFINEMENT_PASSES = 8
 AUTOMATIC_CPU_MAX_PIXELS = 128 * 128
 AUTOMATIC_MIN_WORKING_REDUCTION = 0.2
 AUTOMATIC_MAX_RESIZED_RESIDUAL_RATIO = 0.5
@@ -64,8 +62,6 @@ class AutomaticResult:
     clean: np.ndarray
     directions: tuple[int, ...]
     angle: float | None
-    mu1: float
-    mu2: float
     confidence: float
     elapsed_seconds: float
     side_angles: tuple[float, float] | None = None
@@ -84,8 +80,6 @@ def automatic_clean(
             clean=_clip_or_copy(values, proj),
             directions=(),
             angle=None,
-            mu1=0.25,
-            mu2=0.01,
             confidence=0.0,
             elapsed_seconds=0.0,
         )
@@ -213,7 +207,7 @@ def _clean_at_angle(
             directions = params.directions
             solved = _solve_at_best_resolution(
                 solver_values,
-                params=params,
+                directions=params.directions,
                 process_size=process_size,
                 proj=proj,
             )
@@ -228,8 +222,6 @@ def _clean_at_angle(
         clean=_clip_or_copy(clean, proj),
         directions=directions,
         angle=None if angle is None else float(np.rad2deg(angle)),
-        mu1=params.mu1,
-        mu2=params.mu2,
         confidence=params.confidence,
         elapsed_seconds=0.0,
         side_angles=None if angle is None else (angle, angle),
@@ -243,7 +235,7 @@ def _clip_or_copy(values: np.ndarray, proj: bool) -> np.ndarray:
 def _solve_at_best_resolution(
     values: np.ndarray,
     *,
-    params: AdaptiveParams,
+    directions: tuple[int, ...],
     process_size: int | None,
     proj: bool,
 ) -> np.ndarray:
@@ -252,37 +244,28 @@ def _solve_at_best_resolution(
     if _can_use_working_resolution(
         native_values=values,
         working_values=working_values,
-        directions=params.directions,
+        directions=directions,
     ):
-        refined = _solve_and_refine(
+        clean = _solve(
             native_values=values,
             working_values=working_values,
-            mu1=params.mu1,
-            mu2=params.mu2,
-            directions=params.directions,
+            directions=directions,
             proj=proj,
         )
-        if not refined.limited and _working_result_is_safe(
-            source=values,
-            clean=refined.clean,
-            directions=params.directions,
-        ):
-            return refined.clean
-    return _solve_and_refine(
+        if _working_result_is_safe(source=values, clean=clean, directions=directions):
+            return clean
+    return _solve(
         native_values=values,
         working_values=values,
-        mu1=params.mu1,
-        mu2=params.mu2,
-        directions=params.directions,
+        directions=directions,
         proj=proj,
-    ).clean
+    )
 
 
 def _has_stripe_evidence(params: AdaptiveParams, values: np.ndarray) -> bool:
     return (
         bool(params.directions)
         and params.confidence >= AUTOMATIC_MIN_CONFIDENCE
-        and params.profile_repetition >= MIN_PROFILE_REPETITION
         and (
             params.stripe_evidence >= AUTOMATIC_MIN_STRIPE_EVIDENCE
             or all(
@@ -298,30 +281,26 @@ def _get_mode_angle(mode: int) -> float:
     return math.atan2(col_step, row_step)
 
 
-def _solve_and_refine(
+def _solve(
     *,
     native_values: np.ndarray,
     working_values: np.ndarray,
-    mu1: float,
-    mu2: float,
     directions: tuple[int, ...],
     proj: bool,
-) -> RefineResult:
+) -> np.ndarray:
     remover = UniversalStripeRemover(
-        mu1=mu1,
-        mu2=mu2,
+        mu1=AUTOMATIC_MU1,
+        mu2=AUTOMATIC_MU2,
         directions=directions,
         device="cpu" if working_values.size <= AUTOMATIC_CPU_MAX_PIXELS else None,
     )
     remover.stripe_sigma = AUTOMATIC_STRIPE_SIGMA
-    is_small = min(working_values.shape) < MIN_SEARCH_SIDE
     solver_clean = remover.process(
         np.asarray(working_values, dtype=np.float32),
-        iterations=AUTOMATIC_SMALL_ITERATIONS if is_small else AUTOMATIC_ITERATIONS,
+        iterations=AUTOMATIC_ITERATIONS,
         proj=proj,
     ).numpy()
-    is_resized = working_values.shape != native_values.shape
-    if is_resized:
+    if working_values.shape != native_values.shape:
         working_correction = working_values - solver_clean
         solver_clean = native_values - resize_to_shape(
             working_correction,
@@ -332,14 +311,7 @@ def _solve_and_refine(
         clean=np.asarray(solver_clean, dtype=np.float64),
         directions=directions,
     )
-    refinement_passes = AUTOMATIC_RESIZED_REFINEMENT_PASSES if is_resized else 1
-    return refine_clean(
-        gray=native_values,
-        clean=solver_clean,
-        directions=directions,
-        proj=proj,
-        passes=refinement_passes,
-    )
+    return _clip_or_copy(solver_clean, proj)
 
 
 def _working_result_is_safe(
