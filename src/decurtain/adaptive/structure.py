@@ -5,7 +5,6 @@ from .constants import EPS
 from .profiles import MIN_PROFILE_SIGN_CHANGES, make_profile, measure_profile_repetition
 
 MIN_PROFILE_DISTRIBUTED_PARTICIPATION = 0.15
-MIN_SPARSE_RESIDUAL_CLOSURE = 0.5
 SPARSE_EDGE_MAD_MULTIPLIER = 8.0
 MIN_REPEATED_EDGE_MAGNITUDE_RATIO = 0.75
 MIN_REPEATED_EDGE_PARTICIPATION = 0.15
@@ -33,10 +32,6 @@ def measure_profile_distribution(profile: torch.Tensor) -> float:
         return 0.0
 
     participation = _measure_participation(residual, residual.numel())
-    if bool(sparse_edges.any()):
-        closure = _measure_closure(residual)
-        if float(closure.item()) < MIN_SPARSE_RESIDUAL_CLOSURE:
-            return 0.0
     return float(participation.clamp(min=0.0, max=1.0).item())
 
 

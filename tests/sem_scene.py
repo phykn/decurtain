@@ -93,8 +93,12 @@ def make_fanned_stripes(
     angles: tuple[float, float],
     *,
     strength: float,
+    blur: float = 1.5,
 ) -> np.ndarray:
-    """Return straight stripes whose angle changes from the left to the right side."""
+    """Return straight stripes whose angle changes from the left to the right side.
+
+    The blur is a standard deviation in pixels. Larger ones make wider stripes.
+    """
     rng = np.random.default_rng(seed)
     height, width = shape
     rows, cols = np.indices(shape)
@@ -103,8 +107,8 @@ def make_fanned_stripes(
     # The column where the stripe through each pixel crosses the middle row.
     across = (cols - rows * left) / (1 + rows * (right - left) / width)
     offsets = np.arange(np.floor(across.min()), np.ceil(across.max()) + 1)
-    fine = cv2.GaussianBlur(rng.normal(size=(1, offsets.size)), (0, 0), 1.5)
-    profile = fine - cv2.GaussianBlur(fine, (0, 0), 6)
+    fine = cv2.GaussianBlur(rng.normal(size=(1, offsets.size)), (0, 0), blur)
+    profile = fine - cv2.GaussianBlur(fine, (0, 0), 4 * blur)
     stripes = np.interp(across, offsets, profile[0])
     stripes -= stripes.mean()
     return strength * stripes / stripes.std()

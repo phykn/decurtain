@@ -15,26 +15,31 @@ from .adaptive.lines import (
     find_half_angles,
     find_stripe_angle,
     has_strong_stripes,
+    is_level,
     join_halves,
     make_upright,
     split_image,
     undo_upright,
 )
 from .adaptive.pores import fill_narrow_pores
-from .adaptive.profiles import MIN_PROFILE_REPETITION, project
-from .adaptive.refine import RefineResult, refine_clean
+from .adaptive.profiles import project
 from .adaptive.structure import extract_sparse_profile_structure
+from .adaptive.whole_lines import has_fine_stripes, remove_whole_lines
 from .core import UniversalStripeRemover
-from .preprocess import prepare_solver_gray, resize_to_shape, validate_process_size
+from .preprocess import (
+    find_frame,
+    prepare_solver_gray,
+    resize_to_shape,
+    validate_process_size,
+)
 
+AUTOMATIC_MU1 = 1 / 4
+AUTOMATIC_MU2 = 1 / 300
 AUTOMATIC_ITERATIONS = 500
-# Strong stripes in small images need more iterations, which take little time there.
-AUTOMATIC_SMALL_ITERATIONS = 1000
 # The squared norm of the operator on the stripes is 5, against 8 on the clean image.
 # That allows a dual step 8 / 5 times as long, which saves a third of the iterations.
 AUTOMATIC_STRIPE_SIGMA = 0.56
 AUTOMATIC_MIN_CONFIDENCE = 0.1
-AUTOMATIC_RESIZED_REFINEMENT_PASSES = 8
 AUTOMATIC_CPU_MAX_PIXELS = 128 * 128
 AUTOMATIC_MIN_WORKING_REDUCTION = 0.2
 AUTOMATIC_MAX_RESIZED_RESIDUAL_RATIO = 0.5
@@ -51,15 +56,15 @@ class AutomaticResult:
     ``angle`` is the angle of faint stripes in degrees from vertical. ``directions``
     lists the solver directions, seen with those stripes turned upright. An image
     cleaned by halves has no single angle, and the other values are from its first half.
+    ``side_angles`` are the angles in radians on both sides of the image.
     """
 
     clean: np.ndarray
     directions: tuple[int, ...]
     angle: float | None
-    mu1: float
-    mu2: float
     confidence: float
     elapsed_seconds: float
+    side_angles: tuple[float, float] | None = None
 
 
 def automatic_clean(
@@ -75,20 +80,59 @@ def automatic_clean(
             clean=_clip_or_copy(values, proj),
             directions=(),
             angle=None,
-            mu1=0.25,
-            mu2=0.01,
             confidence=0.0,
             elapsed_seconds=0.0,
         )
 
     started = time.perf_counter()
+    frame = find_frame(values)
+    angle = find_stripe_angle(values[frame])
+    frame = _extend_frame(values, frame, angle)
     result = _clean_region(
-        values,
-        find_stripe_angle(values),
+        values[frame],
+        angle,
         process_size=process_size_value,
         proj=proj,
     )
-    return replace(result, elapsed_seconds=time.perf_counter() - started)
+    inside = result.clean
+    if result.side_angles and not any(map(is_level, result.side_angles)):
+        inside = remove_whole_lines(values[frame], inside, result.side_angles)
+    clean = values.copy()
+    clean[frame] = inside
+    return replace(
+        result,
+        clean=_clip_or_copy(clean, proj),
+        elapsed_seconds=time.perf_counter() - started,
+    )
+
+
+def _extend_frame(
+    values: np.ndarray,
+    frame: tuple[slice, slice],
+    angle: float | None,
+) -> tuple[slice, slice]:
+    """Take in the borders that have the stripes too, such as smooth layers.
+
+    Without an angle, nothing tells a border from the scene, and all is taken in.
+    """
+    rows, cols = frame
+    if values[frame].shape == values.shape:
+        return frame
+    angles = (angle, angle)
+    if angle is None:
+        found = find_half_angles(values[frame], angle)
+        if found is None:
+            return np.s_[:, :]
+        angles = found[1]
+    if has_fine_stripes(values[: rows.start, cols], angles):
+        rows = slice(0, rows.stop)
+    if has_fine_stripes(values[rows.stop :, cols], angles):
+        rows = slice(rows.start, len(values))
+    if has_fine_stripes(values[rows, : cols.start], angles):
+        cols = slice(0, cols.stop)
+    if has_fine_stripes(values[rows, cols.stop :], angles):
+        cols = slice(cols.start, values.shape[1])
+    return rows, cols
 
 
 def _clean_region(
@@ -120,7 +164,13 @@ def _clean_region(
         for half, half_angle in zip(halves, half_angles)
     ]
     clean = join_halves([result.clean for result in results], values.shape, is_flat)
-    return replace(results[0], clean=clean, angle=None)
+    is_found = any(result.side_angles for result in results)
+    return replace(
+        results[0],
+        clean=clean,
+        angle=None,
+        side_angles=half_angles if is_found else None,
+    )
 
 
 def _clean_at_angle(
@@ -144,10 +194,8 @@ def _clean_at_angle(
         else estimate_adaptive_params(values, fixed_directions=(0,))
     )
     directions = () if angle is None else (0,)
-    # Strong lines closer to horizontal than to any direction of the solver are more
-    # likely layers, or the gaps between them, than stripes.
-    is_level = angle is not None and abs(math.sin(angle)) > math.sin(math.radians(67.5))
-    is_clear = not is_level and _has_stripe_evidence(params, values)
+    is_flat = angle is not None and is_level(angle)
+    is_clear = not is_flat and _has_stripe_evidence(params, values)
     if is_uneven or is_clear:
         prepared = _prepare_solver_input(
             values,
@@ -159,7 +207,7 @@ def _clean_at_angle(
             directions = params.directions
             solved = _solve_at_best_resolution(
                 solver_values,
-                params=params,
+                directions=params.directions,
                 process_size=process_size,
                 proj=proj,
             )
@@ -174,10 +222,9 @@ def _clean_at_angle(
         clean=_clip_or_copy(clean, proj),
         directions=directions,
         angle=None if angle is None else float(np.rad2deg(angle)),
-        mu1=params.mu1,
-        mu2=params.mu2,
         confidence=params.confidence,
         elapsed_seconds=0.0,
+        side_angles=None if angle is None else (angle, angle),
     )
 
 
@@ -188,7 +235,7 @@ def _clip_or_copy(values: np.ndarray, proj: bool) -> np.ndarray:
 def _solve_at_best_resolution(
     values: np.ndarray,
     *,
-    params: AdaptiveParams,
+    directions: tuple[int, ...],
     process_size: int | None,
     proj: bool,
 ) -> np.ndarray:
@@ -197,37 +244,28 @@ def _solve_at_best_resolution(
     if _can_use_working_resolution(
         native_values=values,
         working_values=working_values,
-        directions=params.directions,
+        directions=directions,
     ):
-        refined = _solve_and_refine(
+        clean = _solve(
             native_values=values,
             working_values=working_values,
-            mu1=params.mu1,
-            mu2=params.mu2,
-            directions=params.directions,
+            directions=directions,
             proj=proj,
         )
-        if not refined.limited and _working_result_is_safe(
-            source=values,
-            clean=refined.clean,
-            directions=params.directions,
-        ):
-            return refined.clean
-    return _solve_and_refine(
+        if _working_result_is_safe(source=values, clean=clean, directions=directions):
+            return clean
+    return _solve(
         native_values=values,
         working_values=values,
-        mu1=params.mu1,
-        mu2=params.mu2,
-        directions=params.directions,
+        directions=directions,
         proj=proj,
-    ).clean
+    )
 
 
 def _has_stripe_evidence(params: AdaptiveParams, values: np.ndarray) -> bool:
     return (
         bool(params.directions)
         and params.confidence >= AUTOMATIC_MIN_CONFIDENCE
-        and params.profile_repetition >= MIN_PROFILE_REPETITION
         and (
             params.stripe_evidence >= AUTOMATIC_MIN_STRIPE_EVIDENCE
             or all(
@@ -243,30 +281,26 @@ def _get_mode_angle(mode: int) -> float:
     return math.atan2(col_step, row_step)
 
 
-def _solve_and_refine(
+def _solve(
     *,
     native_values: np.ndarray,
     working_values: np.ndarray,
-    mu1: float,
-    mu2: float,
     directions: tuple[int, ...],
     proj: bool,
-) -> RefineResult:
+) -> np.ndarray:
     remover = UniversalStripeRemover(
-        mu1=mu1,
-        mu2=mu2,
+        mu1=AUTOMATIC_MU1,
+        mu2=AUTOMATIC_MU2,
         directions=directions,
         device="cpu" if working_values.size <= AUTOMATIC_CPU_MAX_PIXELS else None,
     )
     remover.stripe_sigma = AUTOMATIC_STRIPE_SIGMA
-    is_small = min(working_values.shape) < MIN_SEARCH_SIDE
     solver_clean = remover.process(
         np.asarray(working_values, dtype=np.float32),
-        iterations=AUTOMATIC_SMALL_ITERATIONS if is_small else AUTOMATIC_ITERATIONS,
+        iterations=AUTOMATIC_ITERATIONS,
         proj=proj,
     ).numpy()
-    is_resized = working_values.shape != native_values.shape
-    if is_resized:
+    if working_values.shape != native_values.shape:
         working_correction = working_values - solver_clean
         solver_clean = native_values - resize_to_shape(
             working_correction,
@@ -277,14 +311,7 @@ def _solve_and_refine(
         clean=np.asarray(solver_clean, dtype=np.float64),
         directions=directions,
     )
-    refinement_passes = AUTOMATIC_RESIZED_REFINEMENT_PASSES if is_resized else 1
-    return refine_clean(
-        gray=native_values,
-        clean=solver_clean,
-        directions=directions,
-        proj=proj,
-        passes=refinement_passes,
-    )
+    return _clip_or_copy(solver_clean, proj)
 
 
 def _working_result_is_safe(
