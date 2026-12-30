@@ -17,9 +17,9 @@ def decurtain(
 
     Supports grayscale, single-channel, and RGB arrays. RGB stripes are
     estimated from luma and subtracted from every channel. Faint stripes are
-    detected at any angle in images of about 200 pixels a side or more. Very small
-    images, very strong stripes in images under 640 pixels, and a few strong
-    streaks far apart need stripes that are vertical or tilted by about 27 or 45
+    detected at any angle in images of about 200 pixels a side or more, and strong
+    lines from 128 pixels. Very small images, and dense strong stripes in images
+    under 640 pixels, need stripes that are vertical or tilted by about 27 or 45
     degrees.
     Use it on striped images only: parallel lines can be mistaken for stripes.
 

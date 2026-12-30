@@ -56,11 +56,12 @@ rounded to the nearest level.
 **Stripe angle.** Faint stripes are found at any angle in images of about 200 pixels
 a side or more. In smaller images the faintest are missed. If the angle changes
 slowly from one side to the other, halves of at least 256 pixels are cleaned at their
-own angles and blended, as long as the stripes can be found in both. Three cases still
-need stripes that are vertical, or tilted by about 27 or 45 degrees to either side: a
-few strong streaks far apart, images under 640 pixels with stripes about as strong as
-the contrast between grains, and images under 96 pixels a side, where the stripes must
-also be clearly stronger than the noise. Wide bands and strong lines within about 20
+own angles and blended, as long as the stripes can be found in both. Strong lines
+are found at any angle up to 67 degrees from vertical in images of at least 128 pixels a
+side, even a single one. Two cases still need stripes that are vertical, or tilted by
+about 27 or 45 degrees to either side: images under 640 pixels with dense stripes about
+as strong as the contrast between grains, and images under 96 pixels a side, where the
+stripes must also be clearly stronger than the noise. Wide bands and strong lines within about 20
 degrees of horizontal are kept, because they are more likely layers. Rotate the image
 if they are stripes:
 
@@ -83,15 +84,17 @@ grow with the pixel count.
 - Fine texture is softened along with the stripes. When the stripes are fainter
   than the texture, the result can be further from the true scene than the input.
 - Narrow pores are kept, though under strong stripes those along them can lose about a
-  tenth of their depth. Strong stripes that fade along their length are removed only in
-  part, because their dark sections look like such pores.
+  tenth of their depth.
+- Straight gaps across the whole image are kept, because the scene does not show through
+  them. A stripe so dark that nothing shows through it is kept for the same reason. In
+  images of about 256 pixels, a pore or grain edge beside a strong line can hide it.
 - Long bright rims along the stripes get a little darker, most of all when the stripes
   change from grain to grain.
 - When stripes run in several directions, one call removes only the strongest. Call
   `decurtain` again on the result to remove the next one. Two directions of similar
   strength can both be left in place. If they are strong, set both yourself, for
   example with `UniversalStripeRemover(directions=[0, 2])`.
-- Wide bands, soft shadows and strong lines are removed if they run straight across an
+- Wide bands and soft shadows are removed if they run straight across an
   image of at least 640 pixels, not counting empty borders, together with finer stripes
   at the same angle. In smaller images, or without finer stripes, those much wider than
   about 12 pixels are treated as scene content. Soft shadows fade by about half or

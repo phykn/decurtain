@@ -9,11 +9,10 @@ import math
 
 import cv2
 import numpy as np
-import torch
 
-from .analysis import extract_high_pass, measure_quantile
+from .analysis import measure_quantile
 from .constants import EPS, NORMAL_MAD_SCALE
-from .pores import MIN_STRIPE_COVERAGE, fill_narrow_pores
+from .pores import fill_narrow_pores
 from .strength import estimate_sigma
 from .whole_lines import remove_whole_lines
 
@@ -54,11 +53,6 @@ MIN_UNEVEN_SHARE = 0.25
 MIN_QUARTER_STRENGTH = 0.1
 GAIN_BANDS = 24
 
-# Strong stripes are several separate lines. A crack or a boundary is one, though it
-# marks the lines beside it too.
-MIN_STRONG_LINES = 3
-MIN_LINE_GAP = 16
-
 
 def average_faint_stripes(
     values: np.ndarray,
@@ -96,7 +90,7 @@ def find_stripe_angle(values: np.ndarray) -> float | None:
         return None
     # Along the image border, shading leaves a faint line in the detail.
     margin = BACKGROUND_DIAMETER // 2
-    angles, scores = _score_angles(detail[margin:-margin, margin:-margin])
+    angles, scores = score_angles(detail[margin:-margin, margin:-margin])
     best = int(np.argmax(scores))
     angle = float(angles[best])
     is_elsewhere = np.abs(np.sin(angles - angle)) > np.sin(RIVAL_ANGLE)
@@ -196,39 +190,24 @@ def remove_stripes(values: np.ndarray, angle: float) -> tuple[np.ndarray, bool]:
     return clean, bool(np.std(stripes) > MIN_UNEVEN_SHARE * np.std(values - clean))
 
 
-def has_strong_stripes(values: np.ndarray, angle: float) -> bool:
-    """Tell whether several lines differ from their surroundings along their length.
-
-    Grain edges, plates and pores end before that.
-    """
-    detail = extract_high_pass(torch.as_tensor(values, dtype=torch.float32)).numpy()
-    rows, cols = np.indices(values.shape)
-    lines = np.rint(cols * math.cos(angle) - rows * math.sin(angle)).astype(int)
-    lines = (lines - lines.min()).reshape(-1)
-    lengths = np.bincount(lines)
-    brighter = np.bincount(lines, (detail > 0).reshape(-1)) / lengths
-    darker = np.bincount(lines, (detail < 0).reshape(-1)) / lengths
-    is_strong = np.maximum(brighter, darker) >= MIN_STRIPE_COVERAGE
-    # The lines across the corners are too short to tell.
-    is_strong &= lengths >= lengths.max() / 2
-
-    count, last = 0, -MIN_LINE_GAP
-    for line in np.flatnonzero(is_strong):
-        if line - last >= MIN_LINE_GAP:
-            count, last = count + 1, line
-    return count >= MIN_STRONG_LINES
-
-
-def make_upright(values: np.ndarray, angle: float) -> np.ndarray:
+def make_upright(
+    values: np.ndarray,
+    angle: float,
+    fill: float | None = None,
+) -> np.ndarray:
     """Shift the rows by whole pixels until the stripes stand upright.
 
-    Stripes flatter than 45 degrees need shifted columns, which become the rows.
+    Stripes flatter than 45 degrees need shifted columns, which become the rows. The
+    corners outside of the image repeat its edge, or have the given value.
     """
     is_flat, shifts = _get_row_shifts(values.shape, angle)
     image = values.T if is_flat else values
     width = image.shape[1]
     cols = np.arange(width + shifts.max()) - shifts
-    return np.take_along_axis(image, np.clip(cols, 0, width - 1), axis=1)
+    upright = np.take_along_axis(image, np.clip(cols, 0, width - 1), axis=1)
+    if fill is not None:
+        upright[(cols < 0) | (cols >= width)] = fill
+    return upright
 
 
 def undo_upright(
@@ -242,12 +221,30 @@ def undo_upright(
     return image.T if is_flat else image
 
 
+def locate_pixels(
+    shape: tuple[int, int],
+    angle: float,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return the column of each pixel in the upright image, before rounding, and its
+    place along the line from -1 to 1."""
+    is_flat, offsets = _get_row_offsets(shape, angle)
+    cols = np.arange(shape[0] if is_flat else shape[1])
+    lines = cols + (np.rint(offsets).max() - offsets)[:, None]
+    along = np.broadcast_to(np.linspace(-1, 1, len(lines))[:, None], lines.shape)
+    return (lines.T, along.T) if is_flat else (lines, along)
+
+
 def _get_row_shifts(shape: tuple[int, int], angle: float) -> tuple[bool, np.ndarray]:
+    is_flat, offsets = _get_row_offsets(shape, angle)
+    offsets = np.rint(offsets).astype(int)
+    return is_flat, (offsets.max() - offsets)[:, None]
+
+
+def _get_row_offsets(shape: tuple[int, int], angle: float) -> tuple[bool, np.ndarray]:
     row_step, col_step = math.cos(angle), math.sin(angle)
     is_flat = abs(col_step) > abs(row_step)
     slope = row_step / col_step if is_flat else col_step / row_step
-    offsets = np.rint(np.arange(shape[1] if is_flat else shape[0]) * slope).astype(int)
-    return is_flat, (offsets.max() - offsets)[:, None]
+    return is_flat, np.arange(shape[1] if is_flat else shape[0]) * slope
 
 
 def _isolate_faint_detail(
@@ -290,7 +287,7 @@ def _measure_local_range(values: np.ndarray, size: int) -> np.ndarray:
     return cv2.morphologyEx(values, cv2.MORPH_GRADIENT, kernel)
 
 
-def _score_angles(detail: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+def score_angles(detail: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """Score each angle by the products of pixels that lie apart along it."""
     longest = min(detail.shape) // 2
     size = [cv2.getOptimalDFTSize(side + longest) for side in detail.shape]

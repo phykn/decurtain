@@ -7,14 +7,14 @@ import torch
 
 from .adaptive import AdaptiveParams, estimate_adaptive_params
 from .adaptive.analysis import extract_high_pass
-from .adaptive.constants import ALL_DIRECTIONS, PARALLEL_OFFSETS
+from .adaptive.constants import ALL_DIRECTIONS
 from .adaptive.drift import restore_scene_drift
+from .adaptive.line_test import fill_gaps, remove_strong_lines
 from .adaptive.lines import (
     MIN_SEARCH_SIDE,
     average_faint_stripes,
     find_half_angles,
     find_stripe_angle,
-    has_strong_stripes,
     is_level,
     join_halves,
     make_upright,
@@ -39,7 +39,6 @@ AUTOMATIC_ITERATIONS = 500
 # The squared norm of the operator on the stripes is 5, against 8 on the clean image.
 # That allows a dual step 8 / 5 times as long, which saves a third of the iterations.
 AUTOMATIC_STRIPE_SIGMA = 0.56
-AUTOMATIC_MIN_CONFIDENCE = 0.1
 AUTOMATIC_CPU_MAX_PIXELS = 128 * 128
 AUTOMATIC_MIN_WORKING_REDUCTION = 0.2
 AUTOMATIC_MAX_RESIZED_RESIDUAL_RATIO = 0.5
@@ -85,9 +84,13 @@ def automatic_clean(
         )
 
     started = time.perf_counter()
+    source = values
     frame = find_frame(values)
+    lines = remove_strong_lines(values[frame])
+    values = values.copy()
+    values[frame] = fill_gaps(lines.clean, lines.gaps)
     angle = find_stripe_angle(values[frame])
-    frame = _extend_frame(values, frame, angle)
+    inner, frame = frame, _extend_frame(values, frame, angle)
     result = _clean_region(
         values[frame],
         angle,
@@ -99,6 +102,17 @@ def automatic_clean(
         inside = remove_whole_lines(values[frame], inside, result.side_angles)
     clean = values.copy()
     clean[frame] = inside
+    if result.directions:
+        # Fine stripes hide some of the strong ones.
+        clean[inner] = remove_strong_lines(clean[inner]).clean
+    clean[inner] = np.where(lines.gaps, source[inner], clean[inner])
+    if lines.angle is not None and not result.directions:
+        result = replace(
+            result,
+            directions=(0,),
+            angle=math.degrees(lines.angle),
+            side_angles=(lines.angle, lines.angle),
+        )
     return replace(
         result,
         clean=_clip_or_copy(clean, proj),
@@ -195,7 +209,7 @@ def _clean_at_angle(
     )
     directions = () if angle is None else (0,)
     is_flat = angle is not None and is_level(angle)
-    is_clear = not is_flat and _has_stripe_evidence(params, values)
+    is_clear = not is_flat and _has_stripe_evidence(params)
     if is_uneven or is_clear:
         prepared = _prepare_solver_input(
             values,
@@ -262,23 +276,11 @@ def _solve_at_best_resolution(
     )
 
 
-def _has_stripe_evidence(params: AdaptiveParams, values: np.ndarray) -> bool:
+def _has_stripe_evidence(params: AdaptiveParams) -> bool:
     return (
         bool(params.directions)
-        and params.confidence >= AUTOMATIC_MIN_CONFIDENCE
-        and (
-            params.stripe_evidence >= AUTOMATIC_MIN_STRIPE_EVIDENCE
-            or all(
-                has_strong_stripes(values, _get_mode_angle(mode))
-                for mode in params.directions
-            )
-        )
+        and params.stripe_evidence >= AUTOMATIC_MIN_STRIPE_EVIDENCE
     )
-
-
-def _get_mode_angle(mode: int) -> float:
-    row_step, col_step = PARALLEL_OFFSETS[mode]
-    return math.atan2(col_step, row_step)
 
 
 def _solve(

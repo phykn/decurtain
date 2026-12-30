@@ -173,7 +173,9 @@ def test_long_straight_features_stay_identical(feature: str, angle: float) -> No
         across = measure_across(scene.shape, angle)
         across -= np.median(across)
         if feature == "crack":
-            scene -= 0.25 * np.exp(-((across / 1.5) ** 2))
+            # The scene does not show through a crack, as it does through a stripe.
+            crack = np.exp(-((across / 1.5) ** 4))
+            scene = scene * (1 - crack) + 0.15 * crack
         else:
             scene *= np.where(across > 0, 1.0, 0.6)
         image = _to_uint8(scene)

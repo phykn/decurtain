@@ -25,10 +25,6 @@ SIDE_ANGLES = np.deg2rad([-30.0, -20.0, 20.0, 30.0])
 MIN_MEDIAN_STEP = 1.8
 LINE_STRIDE = 4
 MIN_BORDER = 16
-# Grains show through a stripe, but not through a gap between layers. This is the
-# contrast along a line, relative to the typical one, and the reach of the gap's edges.
-MIN_LINE_CONTRAST = 0.25
-GAP_EDGE = 5
 # Reduction of the image, step in degrees and number of steps to each side.
 FIT_STAGES = ((4, 1.0, 2), (4, 0.5, 1), (2, 0.25, 1), (1, 0.12, 1), (1, 0.06, 1))
 FIT_ROUNDS = 3
@@ -77,8 +73,7 @@ def _estimate_by_parts(values: np.ndarray, left: float, right: float) -> np.ndar
 def _estimate_stripes(values: np.ndarray, left: float, right: float) -> np.ndarray:
     steps = _get_steps(values, 1)
     widest = WIDEST_STRIPE * len(values)
-    is_gap = _find_gaps(values, left, right)
-    power, spectrum, band, size = _measure_lines(steps, left, right, widest, is_gap)
+    power, spectrum, band, size = _measure_lines(steps, left, right, widest)
     scene = np.max(
         [
             _measure_lines(steps, left + side, right + side, widest)[0]
@@ -181,20 +176,6 @@ def _follow_lines(
     return followed
 
 
-def _find_gaps(values: np.ndarray, left: float, right: float) -> np.ndarray:
-    """Tell for each step between two lines whether it is in or beside a gap."""
-    followed = _follow_lines(values[:, :-1].astype(np.float32), left, right)
-    contrast = np.full(followed.shape[1], np.inf, np.float32)
-    is_inside = np.isfinite(followed).any(axis=0)
-    inside = followed[:, is_inside]
-    contrast[is_inside] = np.nanmedian(
-        np.abs(inside - np.nanmedian(inside, axis=0)), axis=0
-    )
-    is_flat = contrast < MIN_LINE_CONTRAST * np.median(contrast[is_inside])
-    kernel = np.ones((1, 2 * GAP_EDGE + 1), np.uint8)
-    return cv2.dilate(is_flat[None].astype(np.uint8), kernel)[0] > 0
-
-
 def _measure_steps(followed: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """Return the typical step at each line, and which lines are long enough."""
     lengths = np.isfinite(followed).sum(axis=0)
@@ -217,13 +198,10 @@ def _measure_lines(
     left: float,
     right: float,
     widest: float,
-    is_gap: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, int]:
     """Return the power by stripe width, the spectrum, the width of each part of it,
     and the number of lines."""
     typical, is_usable = _measure_steps(_follow_lines(steps, left, right))
-    if is_gap is not None:
-        is_usable &= ~is_gap
     # A constant step is shading.
     typical = np.where(is_usable, typical - np.median(typical[is_usable]), 0.0)
 
