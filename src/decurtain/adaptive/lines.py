@@ -15,6 +15,7 @@ from .analysis import extract_high_pass, measure_quantile
 from .constants import EPS, NORMAL_MAD_SCALE
 from .pores import MIN_STRIPE_COVERAGE, fill_narrow_pores
 from .strength import estimate_sigma
+from .whole_lines import remove_whole_lines
 
 MIN_SEARCH_SIDE = 96
 # The background keeps edges higher than this many standard deviations of the detail.
@@ -102,10 +103,22 @@ def find_stripe_angle(values: np.ndarray) -> float | None:
     if (
         scores[best] < MIN_ANGLE_SCORE
         or scores[is_elsewhere].max() > MAX_RIVAL_RATIO * scores[best]
-        or _has_parallel_edges(values, angle)
     ):
         return None
+    if _has_parallel_edges(values, angle):
+        # They may be the edges of strong stripes.
+        scene = remove_whole_lines(values, values, (angle, angle))
+        if is_level(angle) or _has_parallel_edges(scene, angle):
+            return None
     return angle
+
+
+def is_level(angle: float) -> bool:
+    """Tell whether it is closer to horizontal than to any direction of the solver.
+
+    Strong lines there are more likely layers, or the gaps between them, than stripes.
+    """
+    return abs(math.sin(angle)) > math.sin(math.radians(67.5))
 
 
 def find_half_angles(

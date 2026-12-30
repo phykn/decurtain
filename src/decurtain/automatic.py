@@ -15,6 +15,7 @@ from .adaptive.lines import (
     find_half_angles,
     find_stripe_angle,
     has_strong_stripes,
+    is_level,
     join_halves,
     make_upright,
     split_image,
@@ -24,8 +25,14 @@ from .adaptive.pores import fill_narrow_pores
 from .adaptive.profiles import MIN_PROFILE_REPETITION, project
 from .adaptive.refine import RefineResult, refine_clean
 from .adaptive.structure import extract_sparse_profile_structure
+from .adaptive.whole_lines import has_fine_stripes, remove_whole_lines
 from .core import UniversalStripeRemover
-from .preprocess import prepare_solver_gray, resize_to_shape, validate_process_size
+from .preprocess import (
+    find_frame,
+    prepare_solver_gray,
+    resize_to_shape,
+    validate_process_size,
+)
 
 AUTOMATIC_ITERATIONS = 500
 # Strong stripes in small images need more iterations, which take little time there.
@@ -51,6 +58,7 @@ class AutomaticResult:
     ``angle`` is the angle of faint stripes in degrees from vertical. ``directions``
     lists the solver directions, seen with those stripes turned upright. An image
     cleaned by halves has no single angle, and the other values are from its first half.
+    ``side_angles`` are the angles in radians on both sides of the image.
     """
 
     clean: np.ndarray
@@ -60,6 +68,7 @@ class AutomaticResult:
     mu2: float
     confidence: float
     elapsed_seconds: float
+    side_angles: tuple[float, float] | None = None
 
 
 def automatic_clean(
@@ -82,13 +91,54 @@ def automatic_clean(
         )
 
     started = time.perf_counter()
+    frame = find_frame(values)
+    angle = find_stripe_angle(values[frame])
+    frame = _extend_frame(values, frame, angle)
     result = _clean_region(
-        values,
-        find_stripe_angle(values),
+        values[frame],
+        angle,
         process_size=process_size_value,
         proj=proj,
     )
-    return replace(result, elapsed_seconds=time.perf_counter() - started)
+    inside = result.clean
+    if result.side_angles and not any(map(is_level, result.side_angles)):
+        inside = remove_whole_lines(values[frame], inside, result.side_angles)
+    clean = values.copy()
+    clean[frame] = inside
+    return replace(
+        result,
+        clean=_clip_or_copy(clean, proj),
+        elapsed_seconds=time.perf_counter() - started,
+    )
+
+
+def _extend_frame(
+    values: np.ndarray,
+    frame: tuple[slice, slice],
+    angle: float | None,
+) -> tuple[slice, slice]:
+    """Take in the borders that have the stripes too, such as smooth layers.
+
+    Without an angle, nothing tells a border from the scene, and all is taken in.
+    """
+    rows, cols = frame
+    if values[frame].shape == values.shape:
+        return frame
+    angles = (angle, angle)
+    if angle is None:
+        found = find_half_angles(values[frame], angle)
+        if found is None:
+            return np.s_[:, :]
+        angles = found[1]
+    if has_fine_stripes(values[: rows.start, cols], angles):
+        rows = slice(0, rows.stop)
+    if has_fine_stripes(values[rows.stop :, cols], angles):
+        rows = slice(rows.start, len(values))
+    if has_fine_stripes(values[rows, : cols.start], angles):
+        cols = slice(0, cols.stop)
+    if has_fine_stripes(values[rows, cols.stop :], angles):
+        cols = slice(cols.start, values.shape[1])
+    return rows, cols
 
 
 def _clean_region(
@@ -120,7 +170,13 @@ def _clean_region(
         for half, half_angle in zip(halves, half_angles)
     ]
     clean = join_halves([result.clean for result in results], values.shape, is_flat)
-    return replace(results[0], clean=clean, angle=None)
+    is_found = any(result.side_angles for result in results)
+    return replace(
+        results[0],
+        clean=clean,
+        angle=None,
+        side_angles=half_angles if is_found else None,
+    )
 
 
 def _clean_at_angle(
@@ -144,10 +200,8 @@ def _clean_at_angle(
         else estimate_adaptive_params(values, fixed_directions=(0,))
     )
     directions = () if angle is None else (0,)
-    # Strong lines closer to horizontal than to any direction of the solver are more
-    # likely layers, or the gaps between them, than stripes.
-    is_level = angle is not None and abs(math.sin(angle)) > math.sin(math.radians(67.5))
-    is_clear = not is_level and _has_stripe_evidence(params, values)
+    is_flat = angle is not None and is_level(angle)
+    is_clear = not is_flat and _has_stripe_evidence(params, values)
     if is_uneven or is_clear:
         prepared = _prepare_solver_input(
             values,
@@ -178,6 +232,7 @@ def _clean_at_angle(
         mu2=params.mu2,
         confidence=params.confidence,
         elapsed_seconds=0.0,
+        side_angles=None if angle is None else (angle, angle),
     )
 
 

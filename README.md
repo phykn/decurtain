@@ -58,9 +58,11 @@ a side or more. In smaller images the faintest are missed. If the angle changes
 slowly from one side to the other, halves of at least 256 pixels are cleaned at their
 own angles and blended, as long as the stripes can be found in both. Three cases still
 need stripes that are vertical, or tilted by about 27 or 45 degrees to either side: a
-few strong streaks far apart, stripes about as strong as the contrast between grains,
-and images under 96 pixels a side, where the stripes must also be clearly stronger
-than the noise. Rotate the image for horizontal ones:
+few strong streaks far apart, images under 640 pixels with stripes about as strong as
+the contrast between grains, and images under 96 pixels a side, where the stripes must
+also be clearly stronger than the noise. Wide bands and strong lines within about 20
+degrees of horizontal are kept, because they are more likely layers. Rotate the image
+if they are stripes:
 
 ```python
 import numpy as np
@@ -68,8 +70,8 @@ import numpy as np
 clean = np.rot90(decurtain(np.rot90(image)), -1)
 ```
 
-**Speed.** On a recent CPU, a 2048 by 2048 image takes about two seconds, and up to
-about 20 when the stripes are strong or change from grain to grain. Time and memory
+**Speed.** On a recent CPU, a 2048 by 2048 image takes three to four seconds, and
+up to about 20 when the stripes are strong or change from grain to grain. Time and memory
 grow with the pixel count.
 
 ## Limitations
@@ -89,12 +91,20 @@ grow with the pixel count.
   `decurtain` again on the result to remove the next one. Two directions of similar
   strength can both be left in place. If they are strong, set both yourself, for
   example with `UniversalStripeRemover(directions=[0, 2])`.
-- Stripes much wider than about 12 pixels are treated as scene content.
+- Wide bands, soft shadows and strong lines are removed if they run straight across an
+  image of at least 640 pixels, not counting empty borders, together with finer stripes
+  at the same angle. In smaller images, or without finer stripes, those much wider than
+  about 12 pixels are treated as scene content. Soft shadows fade by about half or
+  more, and those wider than about a tenth of the image are left as shading.
+- Straight layers and boundaries that run exactly along fine stripes lose contrast with
+  the wide bands. Where a strong line ends inside the image, it is removed only in part,
+  and the rest of its path can get a trace of the opposite brightness.
 - The faintest stripes may be left in place. If the output equals the input, no
   stripes were found: try a crop that they fill, or set the direction yourself with
   `UniversalStripeRemover(directions=[0])`.
-- Crop SEM frames to the milled face first. A black border or a large empty area can
-  hide the stripes.
+- Empty borders and information bars along the image edges are left as they are. Crop
+  the image to the milled face if other areas without stripes cover much of it, because
+  they can hide the stripes.
 - Masks of NumPy masked arrays are ignored.
 - A few extreme outlier pixels compress the normalized range and can hide the
   stripes. Clip them first.
