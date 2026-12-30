@@ -179,6 +179,26 @@ def test_long_straight_features_stay_identical(feature: str, angle: float) -> No
         np.testing.assert_array_equal(decurtain(image), image)
 
 
+@pytest.mark.parametrize("tilt", (0, 1, 2))
+@pytest.mark.parametrize("seed", (2, 3, 4, 5))
+def test_gaps_between_layers_keep_their_depth(seed: int, tilt: float) -> None:
+    rng = np.random.default_rng(seed)
+    scene = make_sem_scene(seed, (300, 480), noise=0.01).image
+    rows, cols = np.indices(scene.shape)
+    depth = rows + np.tan(np.deg2rad(tilt)) * cols + np.sin(cols / 40)
+    for number in range(5):
+        distance = np.abs(depth - 60 * (number + rng.uniform(0.3, 0.7)))
+        gap = 1 / (1 + np.exp((distance - rng.uniform(3, 7)) / 0.7))
+        scene = scene * (1 - gap) + 0.08 * gap
+    image = _to_uint8(scene)
+
+    change = decurtain(image).astype(int) - image
+
+    # The gaps are about 100 levels deep.
+    assert abs(change[image < 45].mean()) < 3
+    assert np.abs(change).max() < 20
+
+
 def test_tilted_stripes_leave_colors_unchanged() -> None:
     scene = make_sem_scene(0).image
     stripes = make_stripes(0, scene.shape, 17, strength=0.01)

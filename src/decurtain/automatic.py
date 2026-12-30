@@ -91,7 +91,10 @@ def automatic_clean(
         else estimate_adaptive_params(values, fixed_directions=(0,))
     )
     directions = () if angle is None else (0,)
-    is_clear = _has_stripe_evidence(params, values)
+    # Strong lines closer to horizontal than to any direction of the solver are more
+    # likely layers, or the gaps between them, than stripes.
+    is_level = angle is not None and abs(math.sin(angle)) > math.sin(math.radians(67.5))
+    is_clear = not is_level and _has_stripe_evidence(params, values)
     if is_uneven or is_clear:
         prepared = _prepare_solver_input(
             values,
