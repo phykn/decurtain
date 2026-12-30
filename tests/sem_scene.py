@@ -87,6 +87,29 @@ def make_stripes(
     return strength * stripes / stripes.std()
 
 
+def make_fanned_stripes(
+    seed: int,
+    shape: tuple[int, int],
+    angles: tuple[float, float],
+    *,
+    strength: float,
+) -> np.ndarray:
+    """Return straight stripes whose angle changes from the left to the right side."""
+    rng = np.random.default_rng(seed)
+    height, width = shape
+    rows, cols = np.indices(shape)
+    left, right = np.tan(np.deg2rad(angles))
+    rows = rows - height / 2
+    # The column where the stripe through each pixel crosses the middle row.
+    across = (cols - rows * left) / (1 + rows * (right - left) / width)
+    offsets = np.arange(np.floor(across.min()), np.ceil(across.max()) + 1)
+    fine = cv2.GaussianBlur(rng.normal(size=(1, offsets.size)), (0, 0), 1.5)
+    profile = fine - cv2.GaussianBlur(fine, (0, 0), 6)
+    stripes = np.interp(across, offsets, profile[0])
+    stripes -= stripes.mean()
+    return strength * stripes / stripes.std()
+
+
 def make_streaks(seed: int, shape: tuple[int, int], angle: float) -> np.ndarray:
     """Return twelve strong streaks, bright or dark, with gaps between them."""
     rng = np.random.default_rng(seed)

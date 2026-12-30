@@ -43,6 +43,9 @@ LONGEST_WINDOW = 0.2
 SHORTEST_WINDOW = 16.0
 REMOVAL_PASSES = 3
 MIN_COVERAGE = 0.3
+# Smaller images show the faintest stripes too rarely to measure their angle.
+MIN_HALF_SIDE = 256
+HALF_OVERLAP = 8
 # Share of the last and shortest window in what all windows remove.
 MIN_UNEVEN_SHARE = 0.25
 # Stripes cross the whole image. This is their strength in the weakest quarter of it,
@@ -58,12 +61,12 @@ MIN_LINE_GAP = 16
 
 def average_faint_stripes(
     values: np.ndarray,
+    angle: float | None,
 ) -> tuple[np.ndarray, float | None, bool]:
-    """Return the image without faint stripes, their angle, and if they are uneven.
+    """Return the image without the stripes at this angle, the angle, and if uneven.
 
     Uneven stripes change from grain to grain, and the averages leave some of them.
     """
-    angle = find_stripe_angle(values)
     if angle is None:
         return values, None, False
     clean, is_uneven = remove_stripes(values, angle)
@@ -105,9 +108,71 @@ def find_stripe_angle(values: np.ndarray) -> float | None:
     return angle
 
 
+def find_half_angles(
+    values: np.ndarray,
+    angle: float | None,
+) -> tuple[bool, tuple[float, float]] | None:
+    """Return how to halve the image and both angles, if one angle does not fit it.
+
+    The halves lie side by side across the stripes, one below the other for flat ones.
+    """
+    for is_flat in (False, True) if angle is None else (_is_flat(angle),):
+        # Overlapping halves would mix more angles.
+        halves = np.array_split(values, 2, axis=0 if is_flat else 1)
+        if min(min(half.shape) for half in halves) < MIN_HALF_SIDE:
+            continue
+        first = find_stripe_angle(halves[0])
+        second = None if first is None else find_stripe_angle(halves[1])
+        if first is None or second is None:
+            continue
+        change = abs(math.sin(first - second))
+        if angle is None:
+            is_split = change <= math.sin(RIVAL_ANGLE)
+        else:
+            # The stripes drift this far from the angle halfway between, over half of
+            # the longest window.
+            length = _get_line_length(values.shape, angle)
+            is_split = change / 2 * LONGEST_WINDOW / 2 * length > 1
+        if is_split:
+            return is_flat, (first, second)
+    return None
+
+
+def split_image(values: np.ndarray, is_flat: bool) -> list[np.ndarray]:
+    """Return the left and right halves, or the upper and lower ones, with overlap."""
+    size = values.shape[0 if is_flat else 1]
+    reach = (size + size // HALF_OVERLAP) // 2
+    if is_flat:
+        return [values[:reach], values[-reach:]]
+    return [values[:, :reach], values[:, -reach:]]
+
+
+def join_halves(
+    halves: list[np.ndarray],
+    shape: tuple[int, int],
+    is_flat: bool,
+) -> np.ndarray:
+    """Join the halves, and fade from one to the other where they overlap."""
+    if is_flat:
+        return join_halves([half.T for half in halves], shape[::-1], False).T
+    first, second = halves
+    overlap = first.shape[1] + second.shape[1] - shape[1]
+    fade = (np.arange(overlap) + 0.5) / overlap
+    middle = first[:, -overlap:] * (1 - fade) + second[:, :overlap] * fade
+    return np.hstack((first[:, :-overlap], middle, second[:, overlap:]))
+
+
+def _is_flat(angle: float) -> bool:
+    return abs(math.sin(angle)) > abs(math.cos(angle))
+
+
+def _get_line_length(shape: tuple[int, int], angle: float) -> float:
+    height, width = shape
+    return 1 / max(abs(math.cos(angle)) / height, abs(math.sin(angle)) / width)
+
+
 def remove_stripes(values: np.ndarray, angle: float) -> tuple[np.ndarray, bool]:
-    height, width = values.shape
-    length = 1 / max(abs(math.cos(angle)) / height, abs(math.sin(angle)) / width)
+    length = _get_line_length(values.shape, angle)
     clean = values
     for window in np.geomspace(
         LONGEST_WINDOW * length, SHORTEST_WINDOW, REMOVAL_PASSES

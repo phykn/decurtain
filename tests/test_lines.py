@@ -3,7 +3,13 @@ import numpy as np
 import pytest
 from sem_scene import make_sem_scene, make_stripes
 
-from decurtain.adaptive.lines import find_stripe_angle, make_upright, undo_upright
+from decurtain.adaptive.lines import (
+    find_stripe_angle,
+    join_halves,
+    make_upright,
+    split_image,
+    undo_upright,
+)
 
 
 @pytest.mark.parametrize("angle", (-80, -45, -10, 3, 26.565, 60, 90))
@@ -97,3 +103,16 @@ def _get_axes(side: int, angle: float) -> tuple[np.ndarray, np.ndarray]:
 
 def _get_angle_error(found: float, angle: float) -> float:
     return abs((np.rad2deg(found) - angle + 90) % 180 - 90)
+
+
+@pytest.mark.parametrize("shape", ((300, 517), (518, 300)))
+@pytest.mark.parametrize("is_flat", (False, True))
+def test_joined_halves_give_the_image_back(
+    is_flat: bool,
+    shape: tuple[int, int],
+) -> None:
+    image = np.random.default_rng(0).random(shape)
+
+    joined = join_halves(split_image(image, is_flat), shape, is_flat)
+
+    np.testing.assert_allclose(joined, image, atol=1e-12)

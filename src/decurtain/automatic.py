@@ -1,6 +1,6 @@
 import math
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 import torch
@@ -12,8 +12,12 @@ from .adaptive.drift import restore_scene_drift
 from .adaptive.lines import (
     MIN_SEARCH_SIDE,
     average_faint_stripes,
+    find_half_angles,
+    find_stripe_angle,
     has_strong_stripes,
+    join_halves,
     make_upright,
+    split_image,
     undo_upright,
 )
 from .adaptive.pores import fill_narrow_pores
@@ -45,7 +49,8 @@ class AutomaticResult:
     """Clean image and the stripes that were removed.
 
     ``angle`` is the angle of faint stripes in degrees from vertical. ``directions``
-    lists the solver directions, seen with those stripes turned upright.
+    lists the solver directions, seen with those stripes turned upright. An image
+    cleaned by halves has no single angle, and the other values are from its first half.
     """
 
     clean: np.ndarray
@@ -77,7 +82,55 @@ def automatic_clean(
         )
 
     started = time.perf_counter()
-    clean, angle, is_uneven = average_faint_stripes(values)
+    result = _clean_region(
+        values,
+        find_stripe_angle(values),
+        process_size=process_size_value,
+        proj=proj,
+    )
+    return replace(result, elapsed_seconds=time.perf_counter() - started)
+
+
+def _clean_region(
+    values: np.ndarray,
+    angle: float | None,
+    *,
+    process_size: int | None,
+    proj: bool,
+) -> AutomaticResult:
+    """Clean with one angle, or by halves where the angle changes across the image."""
+    whole = None
+    if angle is None:
+        whole = _clean_at_angle(values, angle, process_size=process_size, proj=proj)
+        if whole.directions:
+            return whole
+    found = find_half_angles(values, angle)
+    if found is None:
+        return whole or _clean_at_angle(
+            values, angle, process_size=process_size, proj=proj
+        )
+    is_flat, half_angles = found
+    halves = split_image(values, is_flat)
+    if process_size is not None:
+        process_size = math.ceil(
+            process_size * max(halves[0].shape) / max(values.shape)
+        )
+    results = [
+        _clean_region(half, half_angle, process_size=process_size, proj=proj)
+        for half, half_angle in zip(halves, half_angles)
+    ]
+    clean = join_halves([result.clean for result in results], values.shape, is_flat)
+    return replace(results[0], clean=clean, angle=None)
+
+
+def _clean_at_angle(
+    values: np.ndarray,
+    angle: float | None,
+    *,
+    process_size: int | None,
+    proj: bool,
+) -> AutomaticResult:
+    clean, angle, is_uneven = average_faint_stripes(values, angle)
     averaged_strength = float(np.std(values - clean))
     if angle is not None:
         values = make_upright(clean, angle)
@@ -107,7 +160,7 @@ def automatic_clean(
             solved = _solve_at_best_resolution(
                 solver_values,
                 params=params,
-                process_size=process_size_value,
+                process_size=process_size,
                 proj=proj,
             )
             change = solved + preserved_structure - values
@@ -124,7 +177,7 @@ def automatic_clean(
         mu1=params.mu1,
         mu2=params.mu2,
         confidence=params.confidence,
-        elapsed_seconds=time.perf_counter() - started,
+        elapsed_seconds=0.0,
     )
 
 

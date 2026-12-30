@@ -54,11 +54,13 @@ rounded to the nearest level.
 | `proj` | `True` | Clip the result to the valid range. Set `False` for unclipped floating output. |
 
 **Stripe angle.** Faint stripes are found at any angle in images of about 200 pixels
-a side or more. In smaller images the faintest are missed. Three cases still need
-stripes that are vertical, or tilted by about 27 or 45 degrees to either side: a few
-strong streaks far apart, stripes about as strong as the contrast between grains, and
-images under 96 pixels a side, where the stripes must also be clearly stronger than
-the noise. Rotate the image for horizontal ones:
+a side or more. In smaller images the faintest are missed. If the angle changes
+slowly from one side to the other, halves of at least 256 pixels are cleaned at their
+own angles and blended, as long as the stripes can be found in both. Three cases still
+need stripes that are vertical, or tilted by about 27 or 45 degrees to either side: a
+few strong streaks far apart, stripes about as strong as the contrast between grains,
+and images under 96 pixels a side, where the stripes must also be clearly stronger
+than the noise. Rotate the image for horizontal ones:
 
 ```python
 import numpy as np

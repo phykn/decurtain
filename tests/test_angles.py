@@ -2,6 +2,7 @@ import numpy as np
 import pytest
 from sem_scene import (
     SemScene,
+    make_fanned_stripes,
     make_sem_scene,
     make_streaks,
     make_stripes,
@@ -9,6 +10,7 @@ from sem_scene import (
 )
 
 from decurtain import decurtain
+from decurtain.adaptive.lines import find_stripe_angle
 
 SEEDS = (0, 1)
 
@@ -177,6 +179,61 @@ def test_long_straight_features_stay_identical(feature: str, angle: float) -> No
         image = _to_uint8(scene)
 
         np.testing.assert_array_equal(decurtain(image), image)
+
+
+@pytest.mark.parametrize("seed", SEEDS)
+@pytest.mark.parametrize("is_flat", (False, True))
+def test_stripes_that_fan_out_are_removed(is_flat: bool, seed: int) -> None:
+    scene = make_sem_scene(seed, (1022, 1536), noise=0.01).image
+    stripes = make_fanned_stripes(seed, scene.shape, (11.5, 4.9), strength=0.02)
+    target, striped = _to_uint8(scene), _to_uint8(scene + stripes)
+    if is_flat:
+        target, striped = target.T, striped.T
+
+    clean = decurtain(striped)
+
+    # One angle for the whole image leaves more than 0.55.
+    assert _get_error(clean, target) < 0.45 * _get_error(striped, target)
+    # A seam would be a step between two neighboring lines straight across the image.
+    left = (clean.astype(float) - target).mean(axis=1 if is_flat else 0)
+    steps = np.abs(np.diff(left))
+    middle = slice(len(steps) * 2 // 5, len(steps) * 3 // 5)
+    assert steps[middle].max() < 1.5 * np.delete(steps, middle).max()
+
+
+@pytest.mark.parametrize(
+    ("is_flat", "seed", "strength", "likeness"),
+    (
+        (False, 0, 0.006, 0.3),
+        (True, 0, 0.006, 0.3),
+        # Here halves that overlap show no angle either.
+        (False, 2, 0.004, 0.12),
+        (True, 1, 0.004, 0.12),
+    ),
+)
+def test_fanned_stripes_that_no_single_angle_fits_are_found(
+    is_flat: bool,
+    seed: int,
+    strength: float,
+    likeness: float,
+) -> None:
+    scene = make_sem_scene(seed, (1022, 1536), noise=0.012)
+    shape = scene.image.shape
+    variants = [
+        make_fanned_stripes(seed + 100 * number, shape, (18, 0), strength=strength)
+        for number in range(6)
+    ]
+    kinds = np.random.default_rng(seed).integers(0, 6, scene.grains.max() + 1)
+    stripes = np.choose(kinds[scene.grains], variants)
+    striped = _to_uint8(scene.image + stripes)
+    if is_flat:
+        stripes, striped = stripes.T, striped.T
+    assert find_stripe_angle(striped / 255) is None
+
+    removed = striped.astype(float) - decurtain(striped)
+
+    # Noise that averages leave hides most of these faint stripes.
+    assert np.corrcoef(removed.ravel(), stripes.ravel())[0, 1] > likeness
 
 
 @pytest.mark.parametrize("tilt", (0, 1, 2))
