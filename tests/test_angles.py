@@ -89,6 +89,21 @@ def test_strong_streaks_along_the_solver_directions_are_removed(angle: float) ->
         assert _get_error(clean, target) < 0.85 * _get_error(striped, target)
 
 
+def test_strong_streaks_are_removed_from_small_images() -> None:
+    ratios = []
+    for seed in range(8):
+        scene = make_sem_scene(seed, (64, 64)).image
+        target = _to_uint8(scene)
+        striped = _to_uint8(scene + make_streaks(seed, scene.shape, angle=0))
+
+        clean = decurtain(striped)
+
+        ratios.append(_get_error(clean, target) / _get_error(striped, target))
+
+    # With 250 iterations of the solver, more than 0.4 is left.
+    assert np.mean(ratios) < 0.39
+
+
 @pytest.mark.parametrize("seed", SEEDS)
 @pytest.mark.parametrize("angle", (0, 17, 26.565, 45, 90))
 def test_narrow_pores_along_the_stripes_keep_their_depth(

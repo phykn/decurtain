@@ -19,7 +19,6 @@ from decurtain.adaptive.refine import RefineResult
 from decurtain.adaptive.strength import _measure_concentration
 from decurtain.automatic import (
     AUTOMATIC_MIN_STRIPE_EVIDENCE,
-    _select_tile_count,
     _solve_and_refine,
     _working_result_is_safe,
     automatic_clean,
@@ -452,7 +451,7 @@ def test_single_direction_concentration_is_fully_concentrated() -> None:
     assert _measure_concentration(np.array([1.0])) == 1.0
 
 
-def test_thin_analysis_uses_only_supported_directions_and_one_tile() -> None:
+def test_thin_analysis_uses_only_supported_directions() -> None:
     image = np.linspace(0.0, 1.0, 2 * 2048).reshape(2, 2048)
 
     analysis = make_analysis_tensor(image)
@@ -461,13 +460,6 @@ def test_thin_analysis_uses_only_supported_directions_and_one_tile() -> None:
     assert analysis.shape == image.shape
     assert supported_directions(analysis.shape) == (0, 2, 4)
     assert tuple(scores) == (0, 2, 4)
-    assert _select_tile_count(image.shape) == 1
-
-
-def test_small_images_use_full_frame_solver() -> None:
-    assert _select_tile_count((64, 64)) == 1
-    assert _select_tile_count((128, 128)) == 1
-    assert _select_tile_count((256, 256)) == 2
 
 
 def test_working_size_keeps_native_analysis_and_bounds_solver(
@@ -492,7 +484,7 @@ def test_working_size_keeps_native_analysis_and_bounds_solver(
         def __init__(self, **kwargs: object) -> None:
             calls["device"] = kwargs["device"]
 
-        def process_tiled(self, image: np.ndarray, **_: object) -> object:
+        def process(self, image: np.ndarray, **_: object) -> object:
             calls["solver_shape"] = image.shape
             values = np.asarray(image)
 
@@ -571,7 +563,7 @@ def test_resized_refinement_cannot_reuse_its_own_correction(
         def __init__(self, **_: object) -> None:
             pass
 
-        def process_tiled(self, image: np.ndarray, **_: object) -> torch.Tensor:
+        def process(self, image: np.ndarray, **_: object) -> torch.Tensor:
             return torch.as_tensor(solver_output(image))
 
     monkeypatch.setattr("decurtain.automatic.UniversalStripeRemover", FakeRemover)
@@ -606,7 +598,7 @@ def test_working_size_retries_natively_when_refinement_exhausts_budget(
         def __init__(self, **_: object) -> None:
             pass
 
-        def process_tiled(self, image: np.ndarray, **_: object) -> torch.Tensor:
+        def process(self, image: np.ndarray, **_: object) -> torch.Tensor:
             shapes.append(image.shape)
             if image.shape == source.shape:
                 return torch.as_tensor(image)

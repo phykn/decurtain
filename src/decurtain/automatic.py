@@ -5,7 +5,7 @@ from dataclasses import dataclass
 import numpy as np
 import torch
 
-from .adaptive import AdaptiveParams, estimate_adaptive_params, estimate_tile_mus
+from .adaptive import AdaptiveParams, estimate_adaptive_params
 from .adaptive.analysis import extract_high_pass
 from .adaptive.constants import ALL_DIRECTIONS, PARALLEL_OFFSETS
 from .adaptive.drift import restore_scene_drift
@@ -23,16 +23,19 @@ from .adaptive.structure import extract_sparse_profile_structure
 from .core import UniversalStripeRemover
 from .preprocess import prepare_solver_gray, resize_to_shape, validate_process_size
 
-AUTOMATIC_ITERATIONS = 1000
-AUTOMATIC_TILES = 2
-AUTOMATIC_OVERLAP = 64
-AUTOMATIC_MIN_TILE_SIDE = 3
-AUTOMATIC_FULL_FRAME_MAX_SIDE = 128
+AUTOMATIC_ITERATIONS = 500
+# Strong stripes in small images need more iterations, which take little time there.
+AUTOMATIC_SMALL_ITERATIONS = 1000
+# The squared norm of the operator on the stripes is 5, against 8 on the clean image.
+# That allows a dual step 8 / 5 times as long, which saves a third of the iterations.
+AUTOMATIC_STRIPE_SIGMA = 0.56
 AUTOMATIC_MIN_CONFIDENCE = 0.1
 AUTOMATIC_RESIZED_REFINEMENT_PASSES = 8
 AUTOMATIC_CPU_MAX_PIXELS = 128 * 128
 AUTOMATIC_MIN_WORKING_REDUCTION = 0.2
 AUTOMATIC_MAX_RESIZED_RESIDUAL_RATIO = 0.5
+# Relative to the strength that averaging removed.
+AUTOMATIC_MAX_SOLVER_CHANGE = 1.05
 # Grains and pores alone rarely reach this.
 AUTOMATIC_MIN_STRIPE_EVIDENCE = 0.18
 
@@ -108,7 +111,8 @@ def automatic_clean(
             if angle is not None:
                 change = undo_upright(change, angle, clean.shape)
             # A solver that changes more than averaging did starts to remove the scene.
-            if is_clear or float(np.std(change)) <= averaged_strength:
+            max_change = AUTOMATIC_MAX_SOLVER_CHANGE * averaged_strength
+            if is_clear or float(np.std(change)) <= max_change:
                 clean = clean + change
     return AutomaticResult(
         clean=_clip_or_copy(clean, proj),
@@ -192,29 +196,18 @@ def _solve_and_refine(
     directions: tuple[int, ...],
     proj: bool,
 ) -> RefineResult:
-    tiles = _select_tile_count(working_values.shape)
-    tile_mus = (
-        estimate_tile_mus(
-            native_values,
-            tiles=tiles,
-            directions=directions,
-        )
-        if tiles > 1
-        else None
-    )
     remover = UniversalStripeRemover(
         mu1=mu1,
         mu2=mu2,
         directions=directions,
         device="cpu" if working_values.size <= AUTOMATIC_CPU_MAX_PIXELS else None,
     )
-    solver_clean = remover.process_tiled(
+    remover.stripe_sigma = AUTOMATIC_STRIPE_SIGMA
+    is_small = min(working_values.shape) < MIN_SEARCH_SIDE
+    solver_clean = remover.process(
         np.asarray(working_values, dtype=np.float32),
-        tiles=tiles,
-        iterations=AUTOMATIC_ITERATIONS,
-        overlap=AUTOMATIC_OVERLAP,
+        iterations=AUTOMATIC_SMALL_ITERATIONS if is_small else AUTOMATIC_ITERATIONS,
         proj=proj,
-        tile_mus=tile_mus,
     ).numpy()
     is_resized = working_values.shape != native_values.shape
     if is_resized:
@@ -275,15 +268,6 @@ def _preserves_directions(
 ) -> bool:
     working_params = estimate_adaptive_params(values)
     return all(mode in working_params.directions for mode in directions)
-
-
-def _select_tile_count(shape: tuple[int, int]) -> int:
-    if max(shape) <= AUTOMATIC_FULL_FRAME_MAX_SIDE:
-        return 1
-    core_shape = tuple((dim + AUTOMATIC_TILES - 1) // AUTOMATIC_TILES for dim in shape)
-    if min(core_shape) < AUTOMATIC_MIN_TILE_SIDE:
-        return 1
-    return AUTOMATIC_TILES
 
 
 def _prepare_solver_input(

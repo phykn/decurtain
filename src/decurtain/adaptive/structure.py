@@ -18,14 +18,12 @@ MAX_STREAK_CLOSURE_ERROR = 0.25
 MAX_STRUCTURE_EDGE_SHARE = 0.05
 
 
-def measure_distributed_repetition(tensor: torch.Tensor, mode: int) -> float:
-    profile, _ = make_profile(tensor, mode)
+def measure_distributed_repetition(profile: torch.Tensor) -> float:
     residual_profile, _, _ = _split_sparse_profile(profile)
     return measure_profile_repetition(residual_profile)
 
 
-def measure_profile_distribution(tensor: torch.Tensor, mode: int) -> float:
-    profile, _ = make_profile(tensor, mode)
+def measure_profile_distribution(profile: torch.Tensor) -> float:
     _, sparse_edges, repeated_edges = _split_sparse_profile(profile)
     if repeated_edges:
         return 1.0
@@ -42,18 +40,14 @@ def measure_profile_distribution(tensor: torch.Tensor, mode: int) -> float:
     return float(participation.clamp(min=0.0, max=1.0).item())
 
 
-def find_sparse_profile_edges(profile: torch.Tensor) -> torch.Tensor:
-    _, sparse_edges, _ = _split_sparse_profile(profile)
-    return sparse_edges
-
-
 def extract_sparse_profile_structure(
     tensor: torch.Tensor,
     mode: int,
 ) -> torch.Tensor:
-    profile, inverse = make_profile(tensor, mode)
+    profile, line_index = make_profile(tensor, mode)
     deltas = torch.diff(profile)
-    sparse_edges = _drop_narrow_streaks(deltas, find_sparse_profile_edges(profile))
+    _, sparse_edges, _ = _split_sparse_profile(profile)
+    sparse_edges = _drop_narrow_streaks(deltas, sparse_edges)
     edge_count = int(sparse_edges.sum().item())
     # Stripes wider than one pixel also have isolated edges, but many of them.
     edge_limit = max(
@@ -63,10 +57,9 @@ def extract_sparse_profile_structure(
         return torch.zeros_like(tensor)
 
     structure_profile = _integrate_steps(deltas.masked_fill(~sparse_edges, 0.0))
-    counts = torch.bincount(inverse, minlength=profile.numel()).to(tensor.dtype)
-    weighted_mean = torch.sum(structure_profile * counts) / counts.sum().clamp(min=1.0)
-    structure_profile -= weighted_mean
-    return structure_profile[inverse].reshape(tensor.shape)
+    counts = torch.bincount(line_index.reshape(-1)).to(tensor.dtype)
+    structure_profile -= torch.sum(structure_profile * counts) / counts.sum()
+    return structure_profile[line_index]
 
 
 def _drop_narrow_streaks(

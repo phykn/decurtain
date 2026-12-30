@@ -66,9 +66,9 @@ import numpy as np
 clean = np.rot90(decurtain(np.rot90(image)), -1)
 ```
 
-**Speed.** On a CPU, a 2048 by 2048 image takes a few seconds, and up to about two
-minutes when the stripes change from grain to grain. Time and memory grow with the
-pixel count.
+**Speed.** On a recent CPU, a 2048 by 2048 image takes about two seconds, and up to
+about 20 when the stripes are strong or change from grain to grain. Time and memory
+grow with the pixel count.
 
 ## Limitations
 

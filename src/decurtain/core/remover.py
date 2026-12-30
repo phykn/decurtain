@@ -29,6 +29,7 @@ class UniversalStripeRemover:
         self.directions = self._validate_directions(directions)
         self.tau = 0.35
         self.sigma = 0.35
+        self.stripe_sigma: float | None = None  # None means the same as sigma.
 
     def process(
         self,
@@ -224,6 +225,7 @@ class UniversalStripeRemover:
             device=self.device,
             tau=self.tau,
             sigma=self.sigma,
+            stripe_sigma=self.sigma if self.stripe_sigma is None else self.stripe_sigma,
             iterations=iterations,
             proj=proj,
             verbose=verbose,

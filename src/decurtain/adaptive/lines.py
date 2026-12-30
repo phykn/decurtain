@@ -11,7 +11,7 @@ import cv2
 import numpy as np
 import torch
 
-from .analysis import extract_high_pass
+from .analysis import extract_high_pass, measure_quantile
 from .constants import EPS, NORMAL_MAD_SCALE
 from .pores import MIN_STRIPE_COVERAGE, fill_narrow_pores
 from .strength import estimate_sigma
@@ -204,7 +204,7 @@ def _smooth_between_edges(
 
 def _measure_noise(image: np.ndarray) -> float:
     detail = np.abs(image - cv2.blur(image, (7, 7)))
-    return float(np.median(detail)) / NORMAL_MAD_SCALE
+    return measure_quantile(detail, 0.5) / NORMAL_MAD_SCALE
 
 
 def _measure_local_range(values: np.ndarray, size: int) -> np.ndarray:
@@ -216,7 +216,9 @@ def _score_angles(detail: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """Score each angle by the products of pixels that lie apart along it."""
     longest = min(detail.shape) // 2
     size = [cv2.getOptimalDFTSize(side + longest) for side in detail.shape]
-    products = np.fft.irfft2(np.abs(np.fft.rfft2(detail, size)) ** 2, size)
+    spectrum = _transform(detail, size)
+    power = cv2.mulSpectrums(spectrum, spectrum, 0, conjB=True)
+    products = cv2.idft(power, flags=cv2.DFT_SCALE)
 
     angles, scores = [], []
     # Steep angles step along the rows, and flat ones along the columns.
@@ -269,12 +271,12 @@ def _average_along(
     col_freq = np.fft.rfftfreq(size[1]).astype(np.float32)[None, :]
     along = np.abs(row_freq * row_step + col_freq * col_step) * window
     across = np.abs(col_freq * row_step - row_freq * col_step)
-    smoothing = np.exp(-2.0 * (np.pi * along) ** 2)
-    spectrum = np.fft.rfft2(detail, size)
+    smoothing = cv2.exp(-2.0 * (np.pi * along) ** 2)
+    spectrum = _transform_real(detail, size)
 
     # Stripes appear only at their exact angle. Noise and scene detail are equally
     # strong just beside it, which tells how much of each stripe width to trust.
-    power = np.abs(spectrum) ** 2
+    power = spectrum.real**2 + spectrum.imag**2
     bands = np.linspace(0.0, 0.5, GAIN_BANDS + 1)
 
     def average_power(selected: np.ndarray) -> np.ndarray:
@@ -290,6 +292,18 @@ def _average_along(
     weights = smoothing * np.interp(across, centers, gain, left=0.0)
 
     average = np.fft.irfft2(spectrum * weights.astype(np.float32), size)
-    coverage = np.fft.irfft2(np.fft.rfft2(usable, size) * smoothing, size)
+    coverage = np.fft.irfft2(_transform_real(usable, size) * smoothing, size)
     crop = np.s_[:height, :width]
     return average[crop] / np.maximum(coverage[crop], MIN_COVERAGE)
+
+
+def _transform_real(image: np.ndarray, size: list[int]) -> np.ndarray:
+    """Return the same as np.fft.rfft2, which is slower."""
+    spectrum = _transform(image, size, cv2.DFT_COMPLEX_OUTPUT)
+    return spectrum[:, : size[1] // 2 + 1].view(np.complex64)[..., 0]
+
+
+def _transform(image: np.ndarray, size: list[int], flags: int = 0) -> np.ndarray:
+    padded = np.zeros(size, dtype=np.float32)
+    padded[: image.shape[0], : image.shape[1]] = image
+    return cv2.dft(padded, flags=flags, nonzeroRows=image.shape[0])

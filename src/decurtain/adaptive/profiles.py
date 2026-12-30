@@ -10,19 +10,8 @@ MIN_PROFILE_REPETITION = 1.0
 
 
 def project(tensor: torch.Tensor, mode: int) -> torch.Tensor:
-    profile, inverse = make_profile(tensor, mode)
-    return profile[inverse].reshape(tensor.shape)
-
-
-def project_quantile(tensor: torch.Tensor, mode: int, fraction: float) -> torch.Tensor:
-    values = tensor.reshape(-1)
-    line_index, line_count = _make_line_index(tensor.shape, mode, tensor.device)
-    order = torch.argsort(values)
-    order = order[torch.argsort(line_index[order], stable=True)]
-    counts = torch.bincount(line_index, minlength=line_count)
-    ranks = ((counts - 1).clamp(min=0) * fraction).long()
-    selected = torch.cumsum(counts, dim=0) - counts + ranks
-    return values[order][selected][line_index].reshape(tensor.shape)
+    profile, line_index = make_profile(tensor, mode)
+    return profile[line_index]
 
 
 def measure_repetition(tensor: torch.Tensor, mode: int) -> float:
@@ -69,17 +58,16 @@ def count_sign_changes(centered: torch.Tensor, rms: torch.Tensor) -> int:
 
 
 def measure_shrinkage(tensor: torch.Tensor, mode: int) -> float:
-    inverse, line_count = _make_line_index(tensor.shape, mode, tensor.device)
-    split_ids = _make_split_ids(tensor.shape, mode, tensor.device).reshape(-1)
-    values = tensor.reshape(-1)
+    line_index, line_count = make_line_index(tensor.shape, mode)
+    # Neighbors along a line lie in alternate rows, or in alternate columns if it
+    # skips every other row.
+    split_dim = 0 if PARALLEL_OFFSETS[mode][0] % 2 else 1
 
     profiles = []
     masks = []
-    for split in (0, 1):
-        selected = split_ids.remainder(2) == split
-        profile, counts = _average_lines(
-            values[selected], inverse[selected], line_count
-        )
+    for start in (0, 1):
+        half = (slice(None),) * split_dim + (slice(start, None, 2),)
+        profile, counts = _average_lines(tensor[half], line_index[half], line_count)
         profiles.append(profile)
         masks.append(counts > 0)
 
@@ -103,9 +91,9 @@ def make_profile(
     tensor: torch.Tensor,
     mode: int,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    inverse, line_count = _make_line_index(tensor.shape, mode, tensor.device)
-    profile, _ = _average_lines(tensor.reshape(-1), inverse, line_count)
-    return profile, inverse
+    line_index, line_count = make_line_index(tensor.shape, mode)
+    profile, _ = _average_lines(tensor, line_index, line_count)
+    return profile, line_index
 
 
 def _average_lines(
@@ -113,47 +101,25 @@ def _average_lines(
     line_index: torch.Tensor,
     line_count: int,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    sums = torch.zeros(line_count, dtype=values.dtype, device=values.device)
-    counts = torch.zeros_like(sums)
-    sums.scatter_add_(0, line_index, values)
-    counts.scatter_add_(0, line_index, torch.ones_like(values))
-    return sums / counts.clamp(min=1.0), counts
+    line_index = line_index.reshape(-1)
+    counts = torch.bincount(line_index, minlength=line_count)
+    sums = torch.zeros(line_count, dtype=values.dtype)
+    sums.scatter_add_(0, line_index, values.reshape(-1))
+    return sums / counts.clamp(min=1), counts
 
 
-def _make_line_index(
+def make_line_index(
     shape: torch.Size | tuple[int, int],
     mode: int,
-    device: torch.device,
 ) -> tuple[torch.Tensor, int]:
-    line_ids = _make_line_ids(shape, mode, device).reshape(-1)
-    if min(shape) < 2:
-        _, inverse = torch.unique(line_ids, sorted=True, return_inverse=True)
-    else:
-        inverse = line_ids - line_ids.min()
-    return inverse, int(inverse.max().item()) + 1
-
-
-def _make_line_ids(
-    shape: torch.Size | tuple[int, int],
-    mode: int,
-    device: torch.device,
-) -> torch.Tensor:
+    """Number the lines along a direction, and return the line of each pixel."""
     row_step, col_step = PARALLEL_OFFSETS[mode]
     height, width = shape
-    rows = torch.arange(height, device=device)[:, None]
-    cols = torch.arange(width, device=device)[None, :]
-    return col_step * rows - row_step * cols
-
-
-def _make_split_ids(
-    shape: torch.Size | tuple[int, int],
-    mode: int,
-    device: torch.device,
-) -> torch.Tensor:
-    row_step, _ = PARALLEL_OFFSETS[mode]
-    height, width = shape
-    rows = torch.arange(height, device=device)[:, None]
-    cols = torch.arange(width, device=device)[None, :]
-    if row_step % 2:
-        return rows.expand(height, width)
-    return cols.expand(height, width)
+    # In a single row, no line skips a row, and each pixel is a line of its own.
+    row_step = min(row_step, height)
+    row_lines = col_step * torch.arange(height)
+    col_lines = -row_step * torch.arange(width)
+    row_lines -= row_lines.min()
+    col_lines -= col_lines.min()
+    line_count = int(row_lines.max() + col_lines.max()) + 1
+    return row_lines[:, None] + col_lines, line_count

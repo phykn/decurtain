@@ -4,11 +4,8 @@ from dataclasses import dataclass
 import numpy as np
 import torch
 
-from .constants import (
-    EPS,
-    MU2_DENOMINATORS,
-    NORMAL_MAD_SCALE,
-)
+from .analysis import measure_quantile
+from .constants import EPS, MU2_DENOMINATORS, NORMAL_MAD_SCALE
 from .profiles import measure_repetition, measure_shrinkage, project
 
 
@@ -139,8 +136,8 @@ def estimate_sigma(values: np.ndarray) -> float:
     if values.size == 0:
         return EPS
 
-    centered = values - np.median(values)
-    mad = float(np.median(np.abs(centered)))
+    centered = values - measure_quantile(values, 0.5)
+    mad = measure_quantile(np.abs(centered), 0.5)
     if mad > EPS:
         return mad / NORMAL_MAD_SCALE
 

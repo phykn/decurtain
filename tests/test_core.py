@@ -6,6 +6,7 @@ import pytest
 import torch
 
 from decurtain import UniversalStripeRemover
+from decurtain.automatic import AUTOMATIC_STRIPE_SIGMA
 from decurtain.core import operators
 from decurtain.core.solver import SolveResult
 
@@ -165,6 +166,24 @@ class TestProcess:
         assert torch.is_tensor(info.clean)
         assert info.iterations == 100
         torch.testing.assert_close(public, info.clean)
+
+    @pytest.mark.parametrize("directions", ((0,), (2, 3)))
+    def test_longer_stripe_steps_reach_the_same_solution(
+        self,
+        directions: tuple[int, ...],
+    ) -> None:
+        rng = np.random.default_rng(0)
+        image = 0.5 + 0.05 * rng.normal(size=40) + 0.02 * rng.normal(size=(32, 40))
+        remover = UniversalStripeRemover(directions=directions, device="cpu")
+        expected = remover.process(image, iterations=6000)
+
+        remover.stripe_sigma = AUTOMATIC_STRIPE_SIGMA
+        clean = remover.process(image, iterations=3000)
+
+        # The squared norms of the operators for the clean image and the stripes.
+        assert remover.tau * remover.sigma * 8 < 1
+        assert remover.tau * remover.stripe_sigma * 5 < 1
+        np.testing.assert_allclose(clean, expected, atol=2e-3)
 
     def test_manual_solver_does_not_expose_unused_tolerance(self) -> None:
         assert "tol" not in inspect.signature(UniversalStripeRemover.process).parameters

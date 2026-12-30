@@ -11,6 +11,7 @@ class SolveResult:
     iterations: int
 
 
+@torch.no_grad()
 def solve_pdhg(
     *,
     data: torch.Tensor,
@@ -20,153 +21,78 @@ def solve_pdhg(
     device: torch.device | str,
     tau: float,
     sigma: float,
+    stripe_sigma: float,
     iterations: int,
     proj: bool,
     verbose: bool,
 ) -> SolveResult:
+    """Split data into a clean image and one stripe component per direction.
+
+    Only the stripes are free variables. The clean image is always the rest of the data.
+    The dual step is sigma for the clean image and stripe_sigma for the stripes.
+    """
     data = data.to(device=device)
+    grad_clip, sparse_clip = _match_batch(mu1, data), _match_batch(mu2, data)
 
-    # Dual variables are sigma-scaled, so primal updates fold in tau*sigma.
-    step_size = tau * sigma
-    mu1_tensor = _make_mu_tensor(value=mu1, ref=data)
-    mu2_tensor = _make_mu_tensor(value=mu2, ref=data)
-    tv_dual_radius = mu1_tensor / sigma
-    dir_dual_clip = 1.0 / sigma
-    sparse_dual_clip = mu2_tensor / sigma
-    negative_sparse_dual_clip = -sparse_dual_clip
-    eps = 1e-9
-
-    num_stripes = len(directions)
-    num_vars = 1 + num_stripes
+    def make_zeros() -> list[torch.Tensor]:
+        return [torch.zeros_like(data) for _ in directions]
 
     clean = data.clone()
-    stripe_components = [torch.zeros_like(input=data) for _ in directions]
+    scratch = torch.empty_like(data)
+    grad_row, grad_col = torch.zeros_like(data), torch.zeros_like(data)
+    stripes, along_dual, sparse_dual = make_zeros(), make_zeros(), make_zeros()
+    # What the dual variables add to each stripe, now and one iteration earlier.
+    pulls, last_pulls = make_zeros(), make_zeros()
 
-    grad_row, grad_row_bar = _make_zero_pair(ref=data)
-    grad_col, grad_col_bar = _make_zero_pair(ref=data)
+    for iteration in range(iterations):
+        if verbose:
+            print(f"\rIteration: {iteration + 1} / {iterations}", end="")
 
-    dir_dual = [torch.zeros_like(input=data) for _ in directions]
-    dir_dual_bar = [torch.zeros_like(input=data) for _ in directions]
-    sparse_dual = [torch.zeros_like(input=data) for _ in directions]
-    sparse_dual_bar = [torch.zeros_like(input=data) for _ in directions]
+        rest = data
+        for stripe, pull, last_pull in zip(stripes, pulls, last_pulls):
+            stripe.add_(pull, alpha=2 * tau).sub_(last_pull, alpha=tau)
+            rest = torch.sub(rest, stripe, out=clean)
+        if proj:
+            torch.clamp(clean, min=0, max=1, out=scratch)
+            clean.sub_(scratch)
+            for stripe in stripes:
+                stripe.add_(clean, alpha=1 / len(stripes))
+            clean, scratch = scratch, clean
 
-    scratch = torch.empty_like(input=data)
-    directional_diff = torch.empty_like(input=data)
-    grad_norm = torch.empty_like(input=data)
+        forward_diff(x=clean, dim=1, out=scratch)
+        grad_row.add_(scratch, alpha=sigma)
+        forward_diff(x=clean, dim=2, out=scratch)
+        grad_col.add_(scratch, alpha=sigma)
+        torch.mul(grad_row, grad_row, out=scratch).addcmul_(grad_col, grad_col)
+        scratch.sqrt_().div_(grad_clip).clamp_(min=1)
+        grad_row.div_(scratch)
+        grad_col.div_(scratch)
 
-    executed_iterations = 0
-    with torch.no_grad():
-        for iteration_idx in range(iterations):
-            executed_iterations = iteration_idx + 1
-            if verbose:
-                print(f"\rIteration: {iteration_idx + 1} / {iterations}", end="")
+        pulls, last_pulls = last_pulls, pulls
+        for mode, stripe, along, sparse, pull in zip(
+            directions, stripes, along_dual, sparse_dual, pulls
+        ):
+            dir_diff(x=stripe, mode=mode, out=scratch)
+            along.add_(scratch, alpha=stripe_sigma).clamp_(min=-1, max=1)
+            sparse.add_(stripe, alpha=stripe_sigma)
+            sparse.clamp_(min=-sparse_clip, max=sparse_clip)
+            torch.neg(sparse, out=pull)
+            adjoint_dir(target=pull, q=along, mode=mode, scale=1.0)
 
-            adjoint_grad(
-                target=clean,
-                p_h=grad_row_bar,
-                p_v=grad_col_bar,
-                scale=step_size,
-            )
-
-            for component_idx, mode in enumerate(directions):
-                adjoint_dir(
-                    target=stripe_components[component_idx],
-                    q=dir_dual_bar[component_idx],
-                    mode=mode,
-                    scale=step_size,
-                )
-                stripe_components[component_idx].sub_(
-                    sparse_dual_bar[component_idx], alpha=step_size
-                )
-
-            # Independent primal updates would drift off u + sum(s_i) = data.
-            scratch.copy_(data)
-            for stripe_component in stripe_components:
-                scratch.sub_(stripe_component)
-            scratch.sub_(clean).div_(num_vars)
-            clean.add_(scratch)
-            for stripe_component in stripe_components:
-                stripe_component.add_(scratch)
-
-            if proj:
-                # Clamping clean would break equality unless stripes absorb the residual.
-                scratch.copy_(clean)
-                clean.clamp_(min=0, max=1)
-                scratch.sub_(clean).div_(num_stripes)
-                for stripe_component in stripe_components:
-                    stripe_component.add_(scratch)
-
-            grad_row_bar.copy_(grad_row)
-            grad_col_bar.copy_(grad_col)
-
-            forward_diff(x=clean, dim=1, out=scratch)
-            grad_row.add_(scratch)
-            forward_diff(x=clean, dim=2, out=scratch)
-            grad_col.add_(scratch)
-
-            torch.mul(grad_row, grad_row, out=grad_norm)
-            grad_norm.addcmul_(grad_col, grad_col)
-            grad_norm.sqrt_().clamp_(min=eps)
-            torch.div(tv_dual_radius, grad_norm, out=scratch)
-            scratch.clamp_(max=1.0)
-            grad_row.mul_(scratch)
-            grad_col.mul_(scratch)
-
-            grad_row_bar.mul_(-1).add_(grad_row, alpha=2)
-            grad_col_bar.mul_(-1).add_(grad_col, alpha=2)
-
-            for component_idx, mode in enumerate(directions):
-                dir_dual_bar[component_idx].copy_(dir_dual[component_idx])
-                dir_diff(
-                    x=stripe_components[component_idx],
-                    mode=mode,
-                    out=directional_diff,
-                )
-                dir_dual[component_idx].add_(directional_diff).clamp_(
-                    min=-dir_dual_clip,
-                    max=dir_dual_clip,
-                )
-                dir_dual_bar[component_idx].mul_(-1).add_(
-                    dir_dual[component_idx], alpha=2
-                )
-
-                sparse_dual_bar[component_idx].copy_(sparse_dual[component_idx])
-                sparse_dual[component_idx].add_(stripe_components[component_idx])
-                torch.maximum(
-                    sparse_dual[component_idx],
-                    negative_sparse_dual_clip,
-                    out=sparse_dual[component_idx],
-                )
-                torch.minimum(
-                    sparse_dual[component_idx],
-                    sparse_dual_clip,
-                    out=sparse_dual[component_idx],
-                )
-                sparse_dual_bar[component_idx].mul_(-1).add_(
-                    sparse_dual[component_idx], alpha=2
-                )
+        # Without their mean, the pulls on all components keep the sum equal to data.
+        total = scratch.zero_()
+        adjoint_grad(target=total, p_h=grad_row, p_v=grad_col, scale=1.0)
+        for pull in pulls:
+            total.add_(pull)
+        for pull in pulls:
+            pull.sub_(total, alpha=1 / (len(pulls) + 1))
 
     if verbose:
         print()
 
-    return SolveResult(clean=clean, iterations=executed_iterations)
+    return SolveResult(clean=clean, iterations=iterations)
 
 
-def _make_mu_tensor(
-    *,
-    value: torch.Tensor | float,
-    ref: torch.Tensor,
-) -> torch.Tensor:
-    out = torch.as_tensor(value, dtype=ref.dtype, device=ref.device)
-    if out.dim() == 0:
-        return out
-    if out.dim() == 1 and out.numel() == ref.shape[0]:
-        return out.reshape(-1, 1, 1)
-    if out.shape == (ref.shape[0], 1, 1):
-        return out
-    raise ValueError("mu tensor must be scalar or match the batch size.")
-
-
-def _make_zero_pair(ref: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-    zero = torch.zeros_like(input=ref)
-    return zero, zero.clone()
+def _match_batch(mu: torch.Tensor | float, data: torch.Tensor) -> torch.Tensor | float:
+    """Shape one weight per image for the batch. A single number is faster as it is."""
+    return mu.to(data).reshape(-1, 1, 1) if isinstance(mu, torch.Tensor) else mu

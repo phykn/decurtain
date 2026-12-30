@@ -1,8 +1,8 @@
 import cv2
 import numpy as np
-import torch
 
-from .profiles import project_quantile
+from .analysis import measure_quantile
+from .profiles import make_line_index
 from .strength import estimate_sigma
 
 # Dark gaps narrower than this are pores, which are easily mistaken for dark stripes.
@@ -30,16 +30,33 @@ def fill_narrow_pores(
         borderType=cv2.BORDER_REPLICATE,
     )
     depth = surroundings - smooth
-    level = np.full_like(depth, np.median(depth))
+    typical = measure_quantile(depth, 0.5)
+    level = np.full_like(depth, typical)
     for mode in stripe_directions:
-        line_level = project_quantile(
-            torch.as_tensor(depth), mode, 1 - MIN_STRIPE_COVERAGE
-        ).numpy()
-        level = np.maximum(level, line_level)
+        level = np.maximum(level, _get_stripe_level(depth, typical, mode))
     excess = depth - level
     pores = excess > MIN_PORE_DEPTH * estimate_sigma(excess)
     pores = cv2.dilate(pores.astype(np.uint8), _make_disk(2 * PORE_MARGIN + 1))
     return np.where(pores > 0, surroundings - level, values)
+
+
+def _get_stripe_level(depth: np.ndarray, typical: float, mode: int) -> np.ndarray:
+    """Return the depth that a stripe has along its line, and elsewhere the typical one."""
+    lines, line_count = make_line_index(depth.shape, mode)
+    lines = lines.numpy()
+    lengths = np.bincount(lines.reshape(-1))
+    ranks = ((lengths - 1) * (1 - MIN_STRIPE_COVERAGE)).astype(int)
+    shallow = np.bincount(lines[depth <= typical], minlength=line_count)
+    stripes = np.flatnonzero(shallow <= ranks)
+    level = np.full(line_count, typical)
+    if stripes.size:
+        # Only these lines need sorting, which takes most of the time.
+        on_stripe = np.isin(np.arange(line_count), stripes)[lines]
+        line, value = lines[on_stripe], depth[on_stripe]
+        value = value[np.lexsort((value, line))]
+        starts = np.cumsum(lengths[stripes]) - lengths[stripes]
+        level[stripes] = value[starts + ranks[stripes]]
+    return level[lines]
 
 
 def _make_disk(size: int) -> np.ndarray:

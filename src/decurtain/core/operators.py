@@ -28,9 +28,10 @@ def dir_diff(
     mode: int,
     out: torch.Tensor,
 ) -> None:
-    ahead, base = _split_along(x, mode)
+    step = DIRECTION_STEPS[mode]
+    ahead, base = split_along(x, step)
     out.zero_()
-    torch.sub(ahead, base, out=_split_along(out, mode)[1])
+    torch.sub(ahead, base, out=split_along(out, step)[1])
 
 
 def adjoint_1d(
@@ -61,17 +62,21 @@ def adjoint_dir(
     mode: int,
     scale: float,
 ) -> None:
-    ahead, base = _split_along(target, mode)
-    source = _split_along(q, mode)[1]
+    step = DIRECTION_STEPS[mode]
+    ahead, base = split_along(target, step)
+    source = split_along(q, step)[1]
     ahead.sub_(source, alpha=scale)
     base.add_(source, alpha=scale)
 
 
-def _split_along(x: torch.Tensor, mode: int) -> tuple[torch.Tensor, torch.Tensor]:
-    """Return views of the pixels one step ahead in a direction, and their bases."""
-    row_step, col_step = DIRECTION_STEPS[mode]
+def split_along(
+    x: torch.Tensor,
+    step: tuple[int, int],
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Return views of the pixels one step down and sideways, and of their bases."""
+    row_step, col_step = step
     height, width = x.shape[-2:]
     right, left = max(0, col_step), max(0, -col_step)
-    ahead = x[:, row_step:, right : width - left]
-    base = x[:, : height - row_step, left : width - right]
+    ahead = x[..., row_step:, right : width - left]
+    base = x[..., : height - row_step, left : width - right]
     return ahead, base

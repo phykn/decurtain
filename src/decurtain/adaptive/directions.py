@@ -1,7 +1,8 @@
 import numpy as np
 import torch
 
-from .analysis import extract_high_pass
+from ..core.operators import split_along
+from .analysis import extract_high_pass, measure_quantile
 from .constants import ALL_DIRECTIONS, CROSS_OFFSETS, EPS, PARALLEL_OFFSETS
 from .profiles import measure_shrinkage
 
@@ -99,28 +100,10 @@ def _offset_fits(
     return height > abs(row_step) and width > abs(col_step)
 
 
-def _offset_diff(t: torch.Tensor, row_step: int, col_step: int) -> torch.Tensor:
-    row_start_a = max(0, -row_step)
-    row_start_b = max(0, row_step)
-    col_start_a = max(0, -col_step)
-    col_start_b = max(0, col_step)
-    rows = t.shape[0] - abs(row_step)
-    cols = t.shape[1] - abs(col_step)
-    if rows <= 0 or cols <= 0:
-        return torch.zeros(1, dtype=t.dtype, device=t.device)
-    a = t[row_start_a : row_start_a + rows, col_start_a : col_start_a + cols]
-    b = t[row_start_b : row_start_b + rows, col_start_b : col_start_b + cols]
-    return b - a
-
-
-def _score_direction(t: torch.Tensor, *, mode: int) -> float:
-    parallel = _offset_diff(t, *PARALLEL_OFFSETS[mode]).abs().reshape(-1)
-    cross_offset = CROSS_OFFSETS[mode]
-    cross = _offset_diff(t, *cross_offset).abs().reshape(-1)
-    parallel_q = _measure_quantile(parallel, 0.75) + EPS
-    cross_q = _measure_quantile(cross, 0.90) + EPS
-    reliability = measure_shrinkage(t, mode)
-    return (cross_q / parallel_q) * reliability
+def _score_direction(high_pass: torch.Tensor, *, mode: int) -> float:
+    along = _measure_difference(high_pass, PARALLEL_OFFSETS[mode], 0.75) + EPS
+    across = _measure_difference(high_pass, CROSS_OFFSETS[mode], 0.90) + EPS
+    return across / along * measure_shrinkage(high_pass, mode)
 
 
 def _standardize_scores(values: np.ndarray) -> np.ndarray:
@@ -145,6 +128,10 @@ def _sparsemax(values: np.ndarray) -> np.ndarray:
     return np.maximum(shifted - threshold, 0.0)
 
 
-def _measure_quantile(values: torch.Tensor, q: float) -> float:
-    # torch.quantile rejects more than 2**24 elements in older PyTorch releases.
-    return float(np.quantile(values.cpu().numpy(), q))
+def _measure_difference(
+    values: torch.Tensor,
+    step: tuple[int, int],
+    quantile: float,
+) -> float:
+    ahead, base = split_along(values, step)
+    return measure_quantile((ahead - base).abs().numpy(), quantile)

@@ -4,7 +4,7 @@ import numpy as np
 import torch
 
 from .analysis import extract_high_pass, make_analysis_tensor
-from .constants import ALL_DIRECTIONS, EPS, MIN_DIRECTION_SCORE, MU1_DENOMINATORS
+from .constants import ALL_DIRECTIONS, EPS, MIN_DIRECTION_SCORE, MU1
 from .directions import (
     make_score_weights,
     make_selection_weights,
@@ -12,7 +12,7 @@ from .directions import (
     score_directions,
     select_directions,
 )
-from .profiles import MIN_PROFILE_REPETITION, measure_repetition
+from .profiles import MIN_PROFILE_REPETITION, make_profile, measure_repetition
 from .strength import estimate_strength
 from .structure import (
     MIN_PROFILE_DISTRIBUTED_PARTICIPATION,
@@ -36,41 +36,36 @@ def estimate_adaptive_params(
     *,
     fixed_directions: tuple[int, ...] | None = None,
 ) -> AdaptiveParams:
-    fixed = (
-        None if fixed_directions is None else _validate_fixed_modes(fixed_directions)
-    )
     analysis = make_analysis_tensor(gray)
     high_pass = extract_high_pass(analysis)
     scores = score_directions(high_pass)
-    supported = tuple(scores)
     score_weights = make_score_weights(scores)
     selection_weights = make_selection_weights(scores)
-    if fixed is None:
+    if fixed_directions is None:
         selected, stripe_weights, repetitions = _select_repeated_directions(
             analysis,
             high_pass,
             scores,
         )
     else:
-        selected = fixed
+        selected = fixed_directions
         stripe_weights = _restrict_weights(selection_weights, selected)
-    mu1 = 1 / MU1_DENOMINATORS[2]
     mu2, confidence, stripe_evidence, strength_repetition = estimate_strength(
         high_pass=high_pass,
-        selected_directions=tuple(selected),
-        supported_directions=supported,
+        selected_directions=selected,
+        supported_directions=tuple(scores),
         score_weights=score_weights,
         selection_weights=selection_weights,
         stripe_weights=stripe_weights,
     )
     profile_repetition = (
         min((repetitions[mode] for mode in selected), default=0.0)
-        if fixed is None
+        if fixed_directions is None
         else strength_repetition
     )
     return AdaptiveParams(
-        directions=tuple(selected),
-        mu1=mu1,
+        directions=selected,
+        mu1=MU1,
         mu2=mu2,
         confidence=confidence,
         stripe_evidence=stripe_evidence,
@@ -88,14 +83,15 @@ def _select_repeated_directions(
     for mode, score in scores.items():
         if score <= MIN_DIRECTION_SCORE:
             continue
+        profile, _ = make_profile(analysis, mode)
         if (
-            measure_profile_distribution(analysis, mode)
+            measure_profile_distribution(profile)
             < MIN_PROFILE_DISTRIBUTED_PARTICIPATION
         ):
             continue
         repetition = min(
             max(
-                measure_distributed_repetition(analysis, mode),
+                measure_distributed_repetition(profile),
                 measure_repetition(high_pass, mode),
             ),
             measure_direction_coverage(analysis, mode),
@@ -126,23 +122,3 @@ def _restrict_weights(
     else:
         restricted[indices] = 1.0 / len(indices)
     return restricted
-
-
-def _validate_fixed_modes(requested: object) -> tuple[int, ...]:
-    message = "directions must be a non-empty sequence of unique modes 0..4."
-    if not isinstance(requested, (tuple, list)):
-        raise ValueError(message)
-
-    normalized: list[int] = []
-    seen: set[int] = set()
-    for mode in requested:
-        if isinstance(mode, bool) or not isinstance(mode, int):
-            raise ValueError(message)
-        if mode not in ALL_DIRECTIONS or mode in seen:
-            raise ValueError(message)
-        normalized.append(mode)
-        seen.add(mode)
-
-    if not normalized:
-        raise ValueError(message)
-    return tuple(normalized)
