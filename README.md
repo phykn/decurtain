@@ -16,7 +16,7 @@
 <p align="center"><sub>FIB-SEM of an NMC811 battery electrode, default settings. Data: Donoghue et al., <a href="https://doi.org/10.5281/zenodo.17176807">Battery Imaging Library</a>, CC BY 4.0; cropped, processed and labeled.</sub></p>
 
 - **No tuning**: stripe angle and strength are estimated from the image
-- **No training data or model weights**: a variational method, not a neural network
+- **No training data or model weights**: a robust fit to the image itself, not a neural network
 - **Drop-in**: NumPy array in, same shape and dtype out, for grayscale and RGB
 - **Large frames**: finds curtaining that changes from grain to grain
 - **CPU or GPU**: runs on PyTorch, with a manual API when you need full control
@@ -50,13 +50,13 @@ rounded to the nearest level.
 
 | Option | Default | Meaning |
 |---|---|---|
-| `process_size` | `None` | Long-edge size for a smaller, faster solve. `None` uses the original resolution. Fine stripes are still solved at full size. |
+| `process_size` | `None` | Fewer rows along the stripes, for a faster fit of those that change from grain to grain. `None` uses every second row. Across the stripes, the image keeps its full size. |
 | `proj` | `True` | Clip the result to the valid range. Set `False` for unclipped floating output. |
 
 **Stripe angle.** Faint stripes are found at any angle in images of about 200 pixels
 a side or more. In smaller images the faintest are missed. If the angle changes
-slowly from one side to the other, halves of at least 256 pixels are cleaned at their
-own angles and blended, as long as the stripes can be found in both. Strong lines
+evenly from one side to the other, it is fitted on both sides in images of at least 512
+pixels a side. Strong lines
 are found at any angle up to 67 degrees from vertical in images of at least 128 pixels a
 side, even a single one. Two cases still need stripes that are vertical, or tilted by
 about 27 or 45 degrees to either side: images under 640 pixels with dense stripes about
@@ -71,9 +71,14 @@ import numpy as np
 clean = np.rot90(decurtain(np.rot90(image)), -1)
 ```
 
-**Speed.** On a recent CPU, a 2048 by 2048 image takes three to four seconds, and
-up to about 20 when the stripes are strong or change from grain to grain. Time and memory
-grow with the pixel count.
+**Speed.** With four CPU cores, a 2048 by 2048 image takes three to five seconds. Time and
+memory grow with the pixel count.
+
+**How it works.** Next to an edge of a grain or pore, neighboring lines differ a lot, and
+elsewhere only by the stripes. The most common step between two lines is therefore that of
+the stripes, and all steps together give the brightness of each line. This is fitted in two
+separate sets of rows, and only what both agree on is removed. If the rest still has
+stripes that end or change along the lines, a second fit finds their value at each pixel.
 
 ## Limitations
 
@@ -83,6 +88,8 @@ grow with the pixel count.
   stripes.
 - Fine texture is softened along with the stripes. When the stripes are fainter
   than the texture, the result can be further from the true scene than the input.
+- In images of about 256 pixels, wide pores that lie along faint stripes and cover much of
+  the image can leave the result further from the true scene than the input.
 - Narrow pores are kept, though under strong stripes those along them can lose about a
   tenth of their depth.
 - Straight gaps across the whole image are kept, because the scene does not show through
@@ -94,11 +101,9 @@ grow with the pixel count.
   `decurtain` again on the result to remove the next one. Two directions of similar
   strength can both be left in place. If they are strong, set both yourself, for
   example with `UniversalStripeRemover(directions=[0, 2])`.
-- Wide bands and soft shadows are removed if they run straight across an
-  image of at least 640 pixels, not counting empty borders, together with finer stripes
-  at the same angle. In smaller images, or without finer stripes, those much wider than
-  about 12 pixels are treated as scene content. Soft shadows fade by about half or
-  more, and those wider than about a tenth of the image are left as shading.
+- Wide bands and soft shadows are removed if they run straight across the image at the
+  same angle as finer stripes. Those much wider than about a tenth of the image are left
+  as shading.
 - Straight layers and boundaries that run exactly along fine stripes lose contrast with
   the wide bands. Where a strong line ends inside the image, it is removed only in part,
   and the rest of its path can get a trace of the opposite brightness.
@@ -146,8 +151,8 @@ diagonal directions. Passing `directions=None` uses all five modes.
 
 ## Citation
 
-The underlying variational model is from this paper. Please cite it if `decurtain`
-helps your research:
+The variational model behind `UniversalStripeRemover` is from this paper. Please cite it if
+it helps your research:
 
 > N. Rottmayer, C. Redenbach, F. O. Fahrbach, "A universal and effective variational
 > method for destriping: application to light-sheet microscopy, FIB-SEM and remote

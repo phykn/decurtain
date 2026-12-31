@@ -29,52 +29,6 @@ def validate_process_size(process_size: int | None) -> int | None:
     return value
 
 
-def prepare_solver_gray(*, gray: np.ndarray, process_size: int | None) -> np.ndarray:
-    shape = compute_solver_shape(gray.shape, process_size)
-    if shape == gray.shape:
-        return gray
-    # Cubic interpolation can overshoot the source range.
-    return np.clip(resize_to_shape(gray, shape=shape), gray.min(), gray.max())
-
-
-def compute_solver_shape(
-    shape: tuple[int, int], process_size: int | None
-) -> tuple[int, int]:
-    if process_size is None:
-        return shape
-    height, width = shape
-    long_edge = max(height, width)
-    if process_size >= long_edge:
-        return shape
-    scale = process_size / long_edge
-    if height >= width:
-        return process_size, _scale_dim(width, scale)
-    return _scale_dim(height, scale), process_size
-
-
-def resize_to_shape(
-    image: np.ndarray,
-    *,
-    shape: tuple[int, int],
-) -> np.ndarray:
-    if image.shape == shape:
-        return np.asarray(image, dtype=np.float64).copy()
-
-    array = np.asarray(image, dtype=np.float64)
-    resized = cv2.resize(
-        array,
-        dsize=(shape[1], shape[0]),
-        interpolation=cv2.INTER_CUBIC,
-    )
-    return np.asarray(resized, dtype=np.float64).reshape(shape)
-
-
-def _scale_dim(dim: int, scale: float) -> int:
-    if dim <= 1:
-        return dim
-    return max(2, int(np.floor(dim * scale + 1 / 2)))
-
-
 def find_frame(values: np.ndarray) -> tuple[slice, slice]:
     """Return the rows and columns inside empty borders, such as an information bar.
 

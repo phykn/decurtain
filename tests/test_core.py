@@ -6,7 +6,6 @@ import pytest
 import torch
 
 from decurtain import UniversalStripeRemover
-from decurtain.automatic import AUTOMATIC_STRIPE_SIGMA
 from decurtain.core import operators
 from decurtain.core.solver import SolveResult
 
@@ -177,7 +176,7 @@ class TestProcess:
         remover = UniversalStripeRemover(directions=directions, device="cpu")
         expected = remover.process(image, iterations=6000)
 
-        remover.stripe_sigma = AUTOMATIC_STRIPE_SIGMA
+        remover.stripe_sigma = 0.56
         clean = remover.process(image, iterations=3000)
 
         # The squared norms of the operators for the clean image and the stripes.

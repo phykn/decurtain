@@ -35,18 +35,6 @@ def test_public_wrapper_owns_image_io_not_solver_resolution() -> None:
 
     assert "from .automatic import automatic_clean" in source
     assert "UniversalStripeRemover" not in source
-    assert "prepare_solver_gray" not in source
-    assert "resize_to_shape" not in source
-    assert "process_size=process_size_value" in source
-
-
-def test_automatic_pipeline_owns_working_resolution_and_solver() -> None:
-    source = _read("automatic.py")
-
-    assert "from .core import UniversalStripeRemover" in source
-    assert "prepare_solver_gray" in source
-    assert "resize_to_shape" in source
-    assert "estimate_adaptive_params(values)" in source
     assert "process_size=process_size_value" in source
 
 
@@ -60,7 +48,6 @@ def test_adaptive_modules_have_distinct_analysis_profile_and_structure_owners() 
     assert not (adaptive / "stripe.py").exists()
     assert "def extract_high_pass(" in analysis
     assert "def make_profile(" in profiles
-    assert "def extract_sparse_profile_structure(" in structure
     assert "from .profiles import" in structure
     assert "from .structure import" not in profiles
 
@@ -83,11 +70,8 @@ def test_core_keeps_solver_and_tiling_responsibilities_separate() -> None:
     assert "automatic" not in remover + solver + operators + tiling
 
 
-def test_preprocess_helpers_keep_shape_and_resize_contracts() -> None:
+def test_preprocess_helpers_stay_available() -> None:
     assert preprocess.validate_process_size(None) is None
-    assert preprocess.compute_solver_shape((20, 30), 15) == (10, 15)
-    assert callable(preprocess.prepare_solver_gray)
-    assert callable(preprocess.resize_to_shape)
     assert callable(preprocess.rgb_to_luma)
 
 

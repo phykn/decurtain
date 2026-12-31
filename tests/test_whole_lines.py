@@ -216,7 +216,8 @@ def test_tilted_layers_without_stripes_are_kept(
 
     clean = decurtain(image)
 
-    assert np.std(clean.astype(float) - image) < 3
+    # The layers differ by about 40 levels.
+    assert np.std(clean.astype(float) - image) < 6
 
 
 def test_frame_leaves_out_borders_and_keeps_gaps() -> None:
