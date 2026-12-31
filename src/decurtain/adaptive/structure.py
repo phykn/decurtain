@@ -1,7 +1,8 @@
 import torch
 
+from .analysis import MIN_HIGH_PASS_KERNEL
 from .constants import EPS
-from .profiles import MIN_PROFILE_SIGN_CHANGES, measure_profile_repetition
+from .profiles import MIN_PROFILE_SIGN_CHANGES, make_profile, measure_profile_repetition
 
 MIN_PROFILE_DISTRIBUTED_PARTICIPATION = 0.15
 SPARSE_EDGE_MAD_MULTIPLIER = 8.0
@@ -11,6 +12,9 @@ MAX_REPEATED_EDGE_SPACING_CV = 0.25
 MIN_REPEATED_EDGE_COVERAGE = 0.7
 MIN_SAWTOOTH_RAMP_PARTICIPATION = 0.8
 MAX_SAWTOOTH_RAMP_CLOSURE = 0.1
+MAX_STRUCTURE_EDGES = 8
+MAX_STREAK_CLOSURE_ERROR = 0.25
+MAX_STRUCTURE_EDGE_SHARE = 0.05
 
 
 def measure_distributed_repetition(profile: torch.Tensor) -> float:
@@ -29,6 +33,56 @@ def measure_profile_distribution(profile: torch.Tensor) -> float:
 
     participation = _measure_participation(residual, residual.numel())
     return float(participation.clamp(min=0.0, max=1.0).item())
+
+
+def extract_sparse_profile_structure(
+    tensor: torch.Tensor,
+    mode: int,
+) -> torch.Tensor:
+    profile, line_index = make_profile(tensor, mode)
+    deltas = torch.diff(profile)
+    _, sparse_edges, _ = _split_sparse_profile(profile)
+    sparse_edges = _drop_narrow_streaks(deltas, sparse_edges)
+    edge_count = int(sparse_edges.sum().item())
+    # Stripes wider than one pixel also have isolated edges, but many of them.
+    edge_limit = max(
+        MAX_STRUCTURE_EDGES, MAX_STRUCTURE_EDGE_SHARE * sparse_edges.numel()
+    )
+    if edge_count == 0 or edge_count > edge_limit:
+        return torch.zeros_like(tensor)
+
+    structure_profile = _integrate_steps(deltas.masked_fill(~sparse_edges, 0.0))
+    counts = torch.bincount(line_index.reshape(-1)).to(tensor.dtype)
+    structure_profile -= torch.sum(structure_profile * counts) / counts.sum()
+    return structure_profile[line_index]
+
+
+def _drop_narrow_streaks(
+    deltas: torch.Tensor,
+    sparse_edges: torch.Tensor,
+) -> torch.Tensor:
+    """Drop edges that open and close within a narrow width.
+
+    A scene boundary leaves a lasting step or encloses a wide band. A profile that
+    returns to its level within the high-pass width is a strong stripe instead.
+    """
+    kept = sparse_edges.clone()
+    indices = torch.nonzero(sparse_edges, as_tuple=False).flatten().tolist()
+    start = 0
+    while start < len(indices):
+        end = start
+        while (
+            end + 1 < len(indices)
+            and indices[end + 1] - indices[start] < MIN_HIGH_PASS_KERNEL
+        ):
+            end += 1
+        span = slice(indices[start], indices[end] + 1)
+        steps = deltas[span][sparse_edges[span]]
+        net = float(steps.sum().abs().item())
+        if net <= MAX_STREAK_CLOSURE_ERROR * float(steps.abs().sum().item()):
+            kept[span] = False
+        start = end + 1
+    return kept
 
 
 def _split_sparse_profile(

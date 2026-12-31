@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 import decurtain.ops as decurtain_ops
-from decurtain import decurtain
+from decurtain import decurtain, preprocess
 
 
 @pytest.fixture()
@@ -244,6 +244,39 @@ class TestDecurtain:
         assert calls == [process_size]
         assert result.shape == image.shape
         assert np.allclose(result, image)
+
+    def test_resize_to_shape_resizes_2d_images(self) -> None:
+        image = np.random.default_rng(23).random((11, 13))
+        result = preprocess.resize_to_shape(image, shape=(7, 9))
+
+        assert result.shape == (7, 9)
+        assert result.dtype == np.float64
+        assert np.isfinite(result).all()
+
+    def test_resize_to_shape_uses_cubic_interpolation(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        calls: list[dict[str, object]] = []
+
+        def fake_resize(
+            array: np.ndarray,
+            *,
+            dsize: tuple[int, int],
+            interpolation: int,
+        ) -> np.ndarray:
+            calls.append({"dsize": dsize, "interpolation": interpolation})
+            return np.zeros((dsize[1], dsize[0]), dtype=np.float64)
+
+        monkeypatch.setattr(preprocess.cv2, "resize", fake_resize)
+
+        result = preprocess.resize_to_shape(
+            np.random.default_rng(25).random((11, 13)),
+            shape=(7, 9),
+        )
+
+        assert result.shape == (7, 9)
+        assert calls == [{"dsize": (9, 7), "interpolation": preprocess.cv2.INTER_CUBIC}]
 
     def test_rgb_uses_one_shared_luma_correction(
         self,

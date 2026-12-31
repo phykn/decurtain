@@ -6,7 +6,8 @@ import pytest
 import torch
 
 from decurtain import UniversalStripeRemover
-from decurtain.core import operators
+from decurtain.automatic import AUTOMATIC_STRIPE_SIGMA
+from decurtain.core import operators, solver
 from decurtain.core.solver import SolveResult
 
 
@@ -176,7 +177,7 @@ class TestProcess:
         remover = UniversalStripeRemover(directions=directions, device="cpu")
         expected = remover.process(image, iterations=6000)
 
-        remover.stripe_sigma = 0.56
+        remover.stripe_sigma = AUTOMATIC_STRIPE_SIGMA
         clean = remover.process(image, iterations=3000)
 
         # The squared norms of the operators for the clean image and the stripes.
@@ -613,3 +614,17 @@ def test_manual_api_accepts_float64_on_mps() -> None:
     expected = UniversalStripeRemover(device="cpu").process(image, iterations=5)
     assert result.dtype == torch.float32
     np.testing.assert_allclose(result.numpy(), expected.numpy(), atol=1e-4)
+
+
+@pytest.mark.parametrize("directions", ((0,), (0, 1, 2)))
+def test_bands_of_rows_do_not_change_the_result(
+    monkeypatch: pytest.MonkeyPatch, directions: tuple[int, ...]
+) -> None:
+    image = np.random.default_rng(0).random((2, 150, 40))
+    remover = UniversalStripeRemover(directions=directions, device="cpu")
+    whole = remover.process(image, iterations=40)
+
+    monkeypatch.setattr(solver, "MIN_BAND_PIXELS", 1)
+    monkeypatch.setattr(solver, "BAND_ROWS", 32)
+
+    assert torch.equal(remover.process(image, iterations=40), whole)

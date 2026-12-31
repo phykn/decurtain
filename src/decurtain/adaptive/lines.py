@@ -1,7 +1,8 @@
-"""Find faint stripes at any angle.
+"""Find and remove faint stripes at any angle.
 
 A stripe keeps its brightness along its length, while grains, pores and noise do not.
-Pixels far apart along the stripes therefore stay alike.
+Pixels far apart along the stripes therefore stay alike, and averaging along the
+stripes leaves the stripes alone.
 """
 
 import math
@@ -10,17 +11,18 @@ import cv2
 import numpy as np
 
 from .analysis import measure_quantile
-from .constants import NORMAL_MAD_SCALE
+from .constants import EPS, NORMAL_MAD_SCALE
+from .parallel import run_parallel
 from .pores import fill_narrow_pores
-from .removal import estimate_fine_stripes
 from .strength import estimate_sigma
-from .upright import is_level
+from .whole_lines import remove_whole_lines
 
 MIN_SEARCH_SIDE = 96
 # The background keeps edges higher than this many standard deviations of the detail.
 # The search leaves out more around them, because their traces look like stripes.
 BACKGROUND_DIAMETER = 15
 SEARCH_LIMITS = {"tolerance": 2.0, "edge_width": 7}
+REMOVAL_LIMITS = {"tolerance": 3.0, "edge_width": 3}
 
 # With fewer usable pixels, a few that line up by chance decide the angle.
 MIN_USABLE_SHARE = 0.1
@@ -36,13 +38,50 @@ MAX_RIVAL_RATIO = 0.5
 EDGE_ANGLE = np.deg2rad(10.0)
 MAX_PARALLEL_EDGES = 0.5
 
+# A long window, relative to the line length, reveals the faintest stripes. A short
+# one, in pixels, follows stripes that change from grain to grain.
+LONGEST_WINDOW = 0.2
+SHORTEST_WINDOW = 16.0
+REMOVAL_PASSES = 3
+MIN_COVERAGE = 0.3
 # Smaller images show the faintest stripes too rarely to measure their angle.
 MIN_HALF_SIDE = 256
+HALF_OVERLAP = 8
+# Share of the last and shortest window in what all windows remove.
+MIN_UNEVEN_SHARE = 0.25
+# Stripes cross the whole image. This is their strength in the weakest quarter of it,
+# relative to the strongest one.
+MIN_QUARTER_STRENGTH = 0.1
+GAIN_BANDS = 24
 
 # Correlation of the lines on both sides of a row. Without stripes it stays near 0.
 MIN_LINE_MATCH = 0.2
 # The least rows on each side, and the least lines.
 MIN_CONTINUED = 16
+
+
+def average_faint_stripes(
+    values: np.ndarray,
+    angle: float | None,
+) -> tuple[np.ndarray, float | None, bool]:
+    """Return the image without the stripes at this angle, the angle, and if uneven.
+
+    Uneven stripes change from grain to grain, and the averages leave some of them.
+    """
+    if angle is None:
+        return values, None, False
+    clean, is_uneven = remove_stripes(values, angle)
+    if not is_uneven:
+        # The first round leaves up to half of strong stripes.
+        clean, _ = remove_stripes(clean, angle)
+    strengths = [
+        np.std(quarter)
+        for half in np.array_split(values - clean, 2)
+        for quarter in np.array_split(half, 2, axis=1)
+    ]
+    if min(strengths) < MIN_QUARTER_STRENGTH * max(strengths):
+        return values, None, False
+    return clean, angle, is_uneven
 
 
 def find_stripe_angle(values: np.ndarray) -> float | None:
@@ -68,20 +107,29 @@ def find_stripe_angle(values: np.ndarray) -> float | None:
         return None
     if _has_parallel_edges(values, angle):
         # They may be the edges of strong stripes.
-        stripes = None if is_level(angle) else estimate_fine_stripes(values, angle)
-        if stripes is None or _has_parallel_edges(values - stripes, angle):
+        scene = remove_whole_lines(values, values, (angle, angle))
+        if is_level(angle) or _has_parallel_edges(scene, angle):
             return None
     return angle
 
 
+def is_level(angle: float) -> bool:
+    """Tell whether it is closer to horizontal than to any direction of the solver.
+
+    Strong lines there are more likely layers, or the gaps between them, than stripes.
+    """
+    return abs(math.sin(angle)) > math.sin(math.radians(67.5))
+
+
 def find_half_angles(
     values: np.ndarray,
-) -> tuple[float, float] | None:
-    """Return the angles in both halves of an image without a single angle.
+    angle: float | None,
+) -> tuple[bool, tuple[float, float]] | None:
+    """Return how to halve the image and both angles, if one angle does not fit it.
 
     The halves lie side by side across the stripes, one below the other for flat ones.
     """
-    for is_flat in (False, True):
+    for is_flat in (False, True) if angle is None else (_is_flat(angle),):
         # Overlapping halves would mix more angles.
         halves = np.array_split(values, 2, axis=0 if is_flat else 1)
         if min(min(half.shape) for half in halves) < MIN_HALF_SIDE:
@@ -90,9 +138,62 @@ def find_half_angles(
         second = None if first is None else find_stripe_angle(halves[1])
         if first is None or second is None:
             continue
-        if abs(math.sin(first - second)) <= math.sin(RIVAL_ANGLE):
-            return (first, second)
+        change = abs(math.sin(first - second))
+        if angle is None:
+            is_split = change <= math.sin(RIVAL_ANGLE)
+        else:
+            # The stripes drift this far from the angle halfway between, over half of
+            # the longest window.
+            length = _get_line_length(values.shape, angle)
+            is_split = change / 2 * LONGEST_WINDOW / 2 * length > 1
+        if is_split:
+            return is_flat, (first, second)
     return None
+
+
+def split_image(values: np.ndarray, is_flat: bool) -> list[np.ndarray]:
+    """Return the left and right halves, or the upper and lower ones, with overlap."""
+    size = values.shape[0 if is_flat else 1]
+    reach = (size + size // HALF_OVERLAP) // 2
+    if is_flat:
+        return [values[:reach], values[-reach:]]
+    return [values[:, :reach], values[:, -reach:]]
+
+
+def join_halves(
+    halves: list[np.ndarray],
+    shape: tuple[int, int],
+    is_flat: bool,
+) -> np.ndarray:
+    """Join the halves, and fade from one to the other where they overlap."""
+    if is_flat:
+        return join_halves([half.T for half in halves], shape[::-1], False).T
+    first, second = halves
+    overlap = first.shape[1] + second.shape[1] - shape[1]
+    fade = (np.arange(overlap) + 0.5) / overlap
+    middle = first[:, -overlap:] * (1 - fade) + second[:, :overlap] * fade
+    return np.hstack((first[:, :-overlap], middle, second[:, overlap:]))
+
+
+def _is_flat(angle: float) -> bool:
+    return abs(math.sin(angle)) > abs(math.cos(angle))
+
+
+def _get_line_length(shape: tuple[int, int], angle: float) -> float:
+    height, width = shape
+    return 1 / max(abs(math.cos(angle)) / height, abs(math.sin(angle)) / width)
+
+
+def remove_stripes(values: np.ndarray, angle: float) -> tuple[np.ndarray, bool]:
+    length = _get_line_length(values.shape, angle)
+    clean = values
+    for window in np.geomspace(
+        LONGEST_WINDOW * length, SHORTEST_WINDOW, REMOVAL_PASSES
+    ):
+        detail, usable = _isolate_faint_detail(clean, **REMOVAL_LIMITS)
+        stripes = _average_along(detail, usable, angle, float(window))
+        clean = clean - stripes
+    return clean, bool(np.std(stripes) > MIN_UNEVEN_SHARE * np.std(values - clean))
 
 
 def make_upright(
@@ -232,6 +333,60 @@ def _has_parallel_edges(values: np.ndarray, angle: float) -> bool:
     across = np.abs(col_slope * math.cos(angle) - row_slope * math.sin(angle))
     is_parallel = across >= math.cos(EDGE_ANGLE) * slope
     return bool(slope[is_parallel].sum() > MAX_PARALLEL_EDGES * slope.sum())
+
+
+def _average_along(
+    detail: np.ndarray,
+    usable: np.ndarray,
+    angle: float,
+    window: float,
+) -> np.ndarray:
+    """Average over a window along the stripes, as far as they exceed other detail."""
+    height, width = detail.shape
+    row_step, col_step = math.cos(angle), math.sin(angle)
+    size = [
+        cv2.getOptimalDFTSize(side + int(3 * window * abs(step)) + 1)
+        for side, step in ((height, row_step), (width, col_step))
+    ]
+    row_freq = np.fft.fftfreq(size[0]).astype(np.float32)[:, None]
+    col_freq = np.fft.rfftfreq(size[1]).astype(np.float32)[None, :]
+    along = np.abs(row_freq * row_step + col_freq * col_step) * window
+    across = np.abs(col_freq * row_step - row_freq * col_step)
+    smoothing = cv2.exp(-2.0 * (np.pi * along) ** 2)
+    spectrum = _transform_real(detail, size)
+
+    # Stripes appear only at their exact angle. Noise and scene detail are equally
+    # strong just beside it, which tells how much of each stripe width to trust.
+    power = spectrum.real**2 + spectrum.imag**2
+    bands = np.linspace(0.0, 0.5, GAIN_BANDS + 1)
+
+    def average_power(selected: np.ndarray) -> np.ndarray:
+        widths = across[selected]
+        total, _ = np.histogram(widths, bands, weights=power[selected])
+        count, _ = np.histogram(widths, bands)
+        return total / np.maximum(count, 1)
+
+    at_angle = average_power(along < 0.1)
+    beside = average_power((along > 0.5) & (along < 1.0))
+    gain = np.clip(1.0 - beside / np.maximum(at_angle, EPS**2), 0.0, 1.0)
+    centers = (bands[1:] + bands[:-1]) / 2
+    weights = smoothing * np.interp(across, centers, gain, left=0.0)
+
+    average, coverage = run_parallel(
+        lambda values: np.fft.irfft2(values, size),
+        (
+            spectrum * weights.astype(np.float32),
+            _transform_real(usable, size) * smoothing,
+        ),
+    )
+    crop = np.s_[:height, :width]
+    return average[crop] / np.maximum(coverage[crop], MIN_COVERAGE)
+
+
+def _transform_real(image: np.ndarray, size: list[int]) -> np.ndarray:
+    """Return the same as np.fft.rfft2, which is slower."""
+    spectrum = _transform(image, size, cv2.DFT_COMPLEX_OUTPUT)
+    return spectrum[:, : size[1] // 2 + 1].view(np.complex64)[..., 0]
 
 
 def _transform(image: np.ndarray, size: list[int], flags: int = 0) -> np.ndarray:

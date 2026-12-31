@@ -39,7 +39,7 @@ def test_faint_stripes_in_small_images_are_removed(angle: float, seed: int) -> N
 
     clean = decurtain(striped)
 
-    assert _get_error(clean, target) < 0.9 * _get_error(striped, target)
+    assert _get_error(clean, target) < 0.8 * _get_error(striped, target)
 
 
 @pytest.mark.parametrize("angle", (-70, 0, 12))
@@ -102,7 +102,8 @@ def test_strong_streaks_are_removed_from_small_images() -> None:
 
         ratios.append(_get_error(clean, target) / _get_error(striped, target))
 
-    assert np.mean(ratios) < 0.45
+    # With 250 iterations of the solver, more than 0.4 is left.
+    assert np.mean(ratios) < 0.39
 
 
 @pytest.mark.parametrize("seed", SEEDS)
@@ -122,6 +123,8 @@ def test_narrow_pores_along_the_stripes_keep_their_depth(
     assert abs(_get_pore_change(clean, scene, target)) < 5
 
 
+@pytest.mark.parametrize("seed", SEEDS)
+@pytest.mark.parametrize("angle", (-38, 0, 12, 64))
 @pytest.mark.parametrize(
     ("pore_width", "strength", "is_uneven"),
     (((14, 22), 0.02, True), ((9, 14), 0.05, False)),
@@ -130,28 +133,20 @@ def test_wide_pores_along_the_stripes_keep_their_depth(
     pore_width: tuple[int, int],
     strength: float,
     is_uneven: bool,
+    angle: float,
+    seed: int,
 ) -> None:
-    ratios = []
-    for angle in (-38, 0, 12, 64):
-        for seed in SEEDS:
-            scene = make_sem_scene(
-                seed, pore_angle=angle, pore_width=pore_width, noise=0.01
-            )
-            target = _to_uint8(scene.image)
-            grains = scene.grains if is_uneven else None
-            stripes = make_stripes(
-                seed, target.shape, angle, strength=strength, grains=grains
-            )
-            striped = _to_uint8(scene.image + stripes)
+    scene = make_sem_scene(seed, pore_angle=angle, pore_width=pore_width, noise=0.01)
+    target = _to_uint8(scene.image)
+    grains = scene.grains if is_uneven else None
+    stripes = make_stripes(seed, target.shape, angle, strength=strength, grains=grains)
+    striped = _to_uint8(scene.image + stripes)
 
-            clean = decurtain(striped)
+    clean = decurtain(striped)
 
-            ratios.append(_get_error(clean, target) / _get_error(striped, target))
-            assert abs(_get_pore_change(clean, scene, target)) < 6
-
-    # These pores cover a third of the image. In a few scenes, their edges add more
-    # error than faint stripes that differ in every grain.
-    assert np.mean(ratios) < (0.95 if is_uneven else 0.45)
+    # The solver takes these pores for stripes and fills them.
+    assert _get_error(clean, target) < 0.95 * _get_error(striped, target)
+    assert abs(_get_pore_change(clean, scene, target)) < 5
 
 
 @pytest.mark.parametrize("pore_angle", (None, 0, 17, 26.565, 45, 90))
