@@ -9,7 +9,7 @@ _LUMA_G = 0.5870
 _LUMA_B = 0.1140
 
 # Relative to the typical row or column.
-MAX_BORDER_TEXTURE = 0.1
+MAX_BORDER_TEXTURE = 0.3
 # Relative to the row length.
 TEXTURE_BLURS = (0.01, 0.05)
 

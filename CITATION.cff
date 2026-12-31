@@ -5,8 +5,8 @@ abstract: Remove curtaining and stripe artifacts from SEM and FIB-SEM images.
 type: software
 authors:
   - name: phykn
-version: 0.6.0
-date-released: 2026-12-30
+version: 0.7.0
+date-released: 2026-12-31
 license: MIT
 repository-code: https://github.com/phykn/decurtain
 references:

@@ -105,9 +105,11 @@ grow with the pixel count.
 - The faintest stripes may be left in place. If the output equals the input, no
   stripes were found: try a crop that they fill, or set the direction yourself with
   `UniversalStripeRemover(directions=[0])`.
-- Empty borders and information bars along the image edges are left as they are. Crop
-  the image to the milled face if other areas without stripes cover much of it, because
-  they can hide the stripes.
+- Empty borders and information bars along the image edges are left as they are, unless
+  the stripes run on into them. A smooth layer along the left or right edge can be taken
+  for such a border, and sometimes keeps its strong lines. Crop the image to the
+  milled face if other areas without stripes cover much of it, because they can hide
+  the stripes.
 - Masks of NumPy masked arrays are ignored.
 - A few extreme outlier pixels compress the normalized range and can hide the
   stripes. Clip them first.

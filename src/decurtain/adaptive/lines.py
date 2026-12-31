@@ -53,6 +53,11 @@ MIN_UNEVEN_SHARE = 0.25
 MIN_QUARTER_STRENGTH = 0.1
 GAIN_BANDS = 24
 
+# Correlation of the lines on both sides of a row. Without stripes it stays near 0.
+MIN_LINE_MATCH = 0.2
+# The least rows on each side, and the least lines.
+MIN_CONTINUED = 16
+
 
 def average_faint_stripes(
     values: np.ndarray,
@@ -382,3 +387,29 @@ def _transform(image: np.ndarray, size: list[int], flags: int = 0) -> np.ndarray
     padded = np.zeros(size, dtype=np.float32)
     padded[: image.shape[0], : image.shape[1]] = image
     return cv2.dft(padded, flags=flags, nonzeroRows=image.shape[0])
+
+
+def lines_continue(values: np.ndarray, edge: int, angle: float) -> bool:
+    """Tell whether the lines above a row are the same as those below it."""
+    if min(edge, len(values) - edge, values.shape[1]) < MIN_CONTINUED:
+        return False
+    if is_level(angle):
+        return False
+    lines, _ = locate_pixels(values.shape, angle)
+    lines = np.round(lines).astype(int)
+    lines -= lines.min()
+    detail = values - cv2.GaussianBlur(values, (0, 0), sigmaX=4.0, sigmaY=0.01)
+    size = int(lines.max()) + 1
+    profiles, are_long = [], np.ones(size, bool)
+    for part in (np.s_[:edge], np.s_[edge:]):
+        count = np.bincount(lines[part].ravel(), minlength=size)
+        total = np.bincount(lines[part].ravel(), detail[part].ravel(), size)
+        profiles.append(total / np.maximum(count, 1))
+        are_long &= count >= count.max() / 2
+    above, below = (part[are_long] for part in profiles)
+    if len(above) < MIN_CONTINUED or not (np.ptp(above) and np.ptp(below)):
+        return False
+    # Values show a few strong lines, and ranks show faint lines between dark pores.
+    ranks = [np.argsort(np.argsort(part)) for part in (above, below)]
+    match = max(np.corrcoef(above, below)[0, 1], np.corrcoef(ranks)[0, 1])
+    return bool(match > MIN_LINE_MATCH)

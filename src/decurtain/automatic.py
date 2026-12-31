@@ -17,6 +17,7 @@ from .adaptive.lines import (
     find_stripe_angle,
     is_level,
     join_halves,
+    lines_continue,
     make_upright,
     split_image,
     undo_upright,
@@ -86,11 +87,17 @@ def automatic_clean(
     started = time.perf_counter()
     source = values
     frame = find_frame(values)
-    lines = remove_strong_lines(values[frame])
+    lines = remove_strong_lines(source[frame])
+    filled = fill_gaps(lines.clean, lines.gaps)
+    angle = find_stripe_angle(filled)
+    inner, frame = frame, _extend_frame(source, frame, filled, angle, lines.angle)
+    if frame != inner and (angle is not None or lines.angle is not None):
+        inner = frame
+        lines = remove_strong_lines(source[frame])
+        filled = fill_gaps(lines.clean, lines.gaps)
+        angle = find_stripe_angle(filled)
     values = values.copy()
-    values[frame] = fill_gaps(lines.clean, lines.gaps)
-    angle = find_stripe_angle(values[frame])
-    inner, frame = frame, _extend_frame(values, frame, angle)
+    values[inner] = filled
     result = _clean_region(
         values[frame],
         angle,
@@ -123,7 +130,9 @@ def automatic_clean(
 def _extend_frame(
     values: np.ndarray,
     frame: tuple[slice, slice],
+    inside: np.ndarray,
     angle: float | None,
+    strong_angle: float | None,
 ) -> tuple[slice, slice]:
     """Take in the borders that have the stripes too, such as smooth layers.
 
@@ -134,17 +143,33 @@ def _extend_frame(
         return frame
     angles = (angle, angle)
     if angle is None:
-        found = find_half_angles(values[frame], angle)
-        if found is None:
+        found = find_half_angles(inside, angle)
+        if found is not None:
+            angles = found[1]
+        elif strong_angle is not None:
+            angles = (strong_angle, strong_angle)
+        else:
             return np.s_[:, :]
-        angles = found[1]
-    if has_fine_stripes(values[: rows.start, cols], angles):
+
+    def has_stripes(border: np.ndarray, pair: np.ndarray, edge: int) -> bool:
+        return has_fine_stripes(border, angles) or any(
+            lines_continue(pair, edge, each)
+            for each in {*angles, strong_angle} - {None}
+        )
+
+    # Lines from the image run on into the rows above and below it.
+    top, bottom, height = rows.start, rows.stop, len(values)
+    if has_stripes(values[:top, cols], values[: 2 * top, cols], top):
         rows = slice(0, rows.stop)
-    if has_fine_stripes(values[rows.stop :, cols], angles):
-        rows = slice(rows.start, len(values))
-    if has_fine_stripes(values[rows, : cols.start], angles):
+    start = max(2 * bottom - height, 0)
+    if has_stripes(values[bottom:, cols], values[start:, cols], bottom - start):
+        rows = slice(rows.start, height)
+    # The columns beside it have lines of their own.
+    middle = (rows.stop - rows.start) // 2
+    left, right = values[rows, : cols.start], values[rows, cols.stop :]
+    if has_stripes(left, left, middle):
         cols = slice(0, cols.stop)
-    if has_fine_stripes(values[rows, cols.stop :], angles):
+    if has_stripes(right, right, middle):
         cols = slice(cols.start, values.shape[1])
     return rows, cols
 

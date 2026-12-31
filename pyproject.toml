@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "decurtain"
-version = "0.6.0"
+version = "0.7.0"
 description = "Remove curtaining and stripe artifacts from SEM and FIB-SEM images"
 readme = "README.md"
 license = "MIT"
