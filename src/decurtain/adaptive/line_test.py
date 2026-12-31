@@ -13,8 +13,9 @@ import cv2
 import numpy as np
 
 from .analysis import measure_quantile
+from .angles import score_angles
 from .constants import EPS, NORMAL_MAD_SCALE
-from .lines import locate_pixels, make_upright, score_angles, undo_upright
+from .geometry import locate_pixels, make_upright, undo_upright
 
 # Distances to both sides in pixels.
 WIDTHS = (3, 6, 12)

@@ -10,7 +10,7 @@ from sem_scene import (
 )
 
 from decurtain import decurtain
-from decurtain.adaptive.lines import find_stripe_angle
+from decurtain.adaptive.angles import find_stripe_angle
 
 SEEDS = (0, 1)
 

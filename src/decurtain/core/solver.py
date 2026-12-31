@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from dataclasses import dataclass
 from functools import partial
 
@@ -57,14 +58,14 @@ def solve_pdhg(
         stripe_sigma=stripe_sigma,
         proj=proj,
     )
-    height = data.shape[1]
-    # In each iteration, a pixel reaches this many rows further.
-    reach = max(DIRECTION_STEPS[mode][0] for mode in directions)
     is_split = data.device.type == "cpu" and data.numel() >= MIN_BAND_PIXELS
+    if is_split:
+        # In each iteration, a pixel reaches this many rows further.
+        reach = max(DIRECTION_STEPS[mode][0] for mode in directions)
+        iterate = partial(_iterate_in_bands, iterate, reach)
     at_once = BAND_ITERATIONS if is_split else iterations
     if verbose:
         at_once = 1
-    clean = torch.empty_like(data)
     # The dual variables of the gradient, and for each direction the stripes, both of
     # their dual variables, and what these add to them, now and one iteration earlier.
     state = [torch.zeros_like(data) for _ in range(2 + 5 * len(directions))]
@@ -72,26 +73,36 @@ def solve_pdhg(
         count = min(at_once, iterations - done)
         if verbose:
             print(f"\rIteration: {done + 1} / {iterations}", end="")
-        if not is_split:
-            clean, *state = iterate(data, state, iterations=count)
-            continue
-        after = [clean, *(torch.empty_like(data) for _ in state)]
-        for start in range(0, height, BAND_ROWS):
-            stop = min(start + BAND_ROWS, height)
-            # More rows on both sides make up for the open borders of the band.
-            first = max(0, start - reach * count)
-            band = slice(first, min(height, stop + reach * count))
-            parts = [part[:, band].clone() for part in state]
-            for part, new in zip(
-                after, iterate(data[:, band], parts, iterations=count)
-            ):
-                part[:, start:stop] = new[:, start - first : stop - first]
-        clean, *state = after
+        clean, *state = iterate(data, state, iterations=count)
 
     if verbose:
         print()
 
     return SolveResult(clean=clean, iterations=iterations)
+
+
+def _iterate_in_bands(
+    iterate: Callable[..., list[torch.Tensor]],
+    reach: int,
+    data: torch.Tensor,
+    state: list[torch.Tensor],
+    *,
+    iterations: int,
+) -> list[torch.Tensor]:
+    """Return the same as iterate, from one band of rows after another."""
+    height = data.shape[1]
+    # More rows on both sides make up for the open borders of a band.
+    margin = reach * iterations
+    result = [torch.empty_like(data) for _ in range(1 + len(state))]
+    for start in range(0, height, BAND_ROWS):
+        stop = min(start + BAND_ROWS, height)
+        first = max(0, start - margin)
+        band = slice(first, min(height, stop + margin))
+        parts = [part[:, band].clone() for part in state]
+        after = iterate(data[:, band], parts, iterations=iterations)
+        for whole, part in zip(result, after):
+            whole[:, start:stop] = part[:, start - first : stop - first]
+    return result
 
 
 def _iterate(

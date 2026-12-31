@@ -3,8 +3,8 @@ import numpy as np
 import pytest
 from sem_scene import make_sem_scene, make_stripes
 
-from decurtain.adaptive.lines import (
-    find_stripe_angle,
+from decurtain.adaptive.angles import find_stripe_angle
+from decurtain.adaptive.geometry import (
     join_halves,
     make_upright,
     split_image,
