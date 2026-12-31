@@ -7,25 +7,23 @@ import torch
 
 from .adaptive import AdaptiveParams, estimate_adaptive_params
 from .adaptive.analysis import extract_high_pass
+from .adaptive.angles import MIN_SEARCH_SIDE, find_half_angles, find_stripe_angle
+from .adaptive.borders import extend_frame
 from .adaptive.constants import ALL_DIRECTIONS
 from .adaptive.drift import restore_scene_drift
-from .adaptive.line_test import fill_gaps, remove_strong_lines
-from .adaptive.lines import (
-    MIN_SEARCH_SIDE,
-    average_faint_stripes,
-    find_half_angles,
-    find_stripe_angle,
+from .adaptive.geometry import (
     is_level,
     join_halves,
-    lines_continue,
     make_upright,
     split_image,
     undo_upright,
 )
+from .adaptive.line_test import fill_gaps, remove_strong_lines
+from .adaptive.lines import average_faint_stripes
 from .adaptive.pores import fill_narrow_pores
 from .adaptive.profiles import project
 from .adaptive.structure import extract_sparse_profile_structure
-from .adaptive.whole_lines import has_fine_stripes, remove_whole_lines
+from .adaptive.whole_lines import remove_whole_lines
 from .core import UniversalStripeRemover
 from .preprocess import (
     find_frame,
@@ -90,7 +88,7 @@ def automatic_clean(
     lines = remove_strong_lines(source[frame])
     filled = fill_gaps(lines.clean, lines.gaps)
     angle = find_stripe_angle(filled)
-    inner, frame = frame, _extend_frame(source, frame, filled, angle, lines.angle)
+    inner, frame = frame, extend_frame(source, frame, filled, angle, lines.angle)
     if frame != inner and (angle is not None or lines.angle is not None):
         inner = frame
         lines = remove_strong_lines(source[frame])
@@ -125,53 +123,6 @@ def automatic_clean(
         clean=_clip_or_copy(clean, proj),
         elapsed_seconds=time.perf_counter() - started,
     )
-
-
-def _extend_frame(
-    values: np.ndarray,
-    frame: tuple[slice, slice],
-    inside: np.ndarray,
-    angle: float | None,
-    strong_angle: float | None,
-) -> tuple[slice, slice]:
-    """Take in the borders that have the stripes too, such as smooth layers.
-
-    Without an angle, nothing tells a border from the scene, and all is taken in.
-    """
-    rows, cols = frame
-    if values[frame].shape == values.shape:
-        return frame
-    angles = (angle, angle)
-    if angle is None:
-        found = find_half_angles(inside, angle)
-        if found is not None:
-            angles = found[1]
-        elif strong_angle is not None:
-            angles = (strong_angle, strong_angle)
-        else:
-            return np.s_[:, :]
-
-    def has_stripes(border: np.ndarray, pair: np.ndarray, edge: int) -> bool:
-        return has_fine_stripes(border, angles) or any(
-            lines_continue(pair, edge, each)
-            for each in {*angles, strong_angle} - {None}
-        )
-
-    # Lines from the image run on into the rows above and below it.
-    top, bottom, height = rows.start, rows.stop, len(values)
-    if has_stripes(values[:top, cols], values[: 2 * top, cols], top):
-        rows = slice(0, rows.stop)
-    start = max(2 * bottom - height, 0)
-    if has_stripes(values[bottom:, cols], values[start:, cols], bottom - start):
-        rows = slice(rows.start, height)
-    # The columns beside it have lines of their own.
-    middle = (rows.stop - rows.start) // 2
-    left, right = values[rows, : cols.start], values[rows, cols.stop :]
-    if has_stripes(left, left, middle):
-        cols = slice(0, cols.stop)
-    if has_stripes(right, right, middle):
-        cols = slice(cols.start, values.shape[1])
-    return rows, cols
 
 
 def _clean_region(

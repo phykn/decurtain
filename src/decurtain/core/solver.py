@@ -1,8 +1,22 @@
+from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 
 import torch
 
-from .operators import adjoint_dir, adjoint_grad, dir_diff, forward_diff
+from .operators import (
+    DIRECTION_STEPS,
+    adjoint_dir,
+    adjoint_grad,
+    dir_diff,
+    forward_diff,
+)
+
+# A large image leaves the CPU cache in every iteration. Bands of rows stay in it, for
+# this many iterations at a time, and give exactly the same result.
+BAND_ROWS = 256
+BAND_ITERATIONS = 16
+MIN_BAND_PIXELS = 2**20
 
 
 @dataclass(frozen=True)
@@ -34,20 +48,84 @@ def solve_pdhg(
     data = data.to(device=device)
     grad_clip, sparse_clip = _match_batch(mu1, data), _match_batch(mu2, data)
 
-    def make_zeros() -> list[torch.Tensor]:
-        return [torch.zeros_like(data) for _ in directions]
-
-    clean = data.clone()
-    scratch = torch.empty_like(data)
-    grad_row, grad_col = torch.zeros_like(data), torch.zeros_like(data)
-    stripes, along_dual, sparse_dual = make_zeros(), make_zeros(), make_zeros()
-    # What the dual variables add to each stripe, now and one iteration earlier.
-    pulls, last_pulls = make_zeros(), make_zeros()
-
-    for iteration in range(iterations):
+    iterate = partial(
+        _iterate,
+        directions=directions,
+        grad_clip=grad_clip,
+        sparse_clip=sparse_clip,
+        tau=tau,
+        sigma=sigma,
+        stripe_sigma=stripe_sigma,
+        proj=proj,
+    )
+    is_split = data.device.type == "cpu" and data.numel() >= MIN_BAND_PIXELS
+    if is_split:
+        # In each iteration, a pixel reaches this many rows further.
+        reach = max(DIRECTION_STEPS[mode][0] for mode in directions)
+        iterate = partial(_iterate_in_bands, iterate, reach)
+    at_once = BAND_ITERATIONS if is_split else iterations
+    if verbose:
+        at_once = 1
+    # The dual variables of the gradient, and for each direction the stripes, both of
+    # their dual variables, and what these add to them, now and one iteration earlier.
+    state = [torch.zeros_like(data) for _ in range(2 + 5 * len(directions))]
+    for done in range(0, iterations, at_once):
+        count = min(at_once, iterations - done)
         if verbose:
-            print(f"\rIteration: {iteration + 1} / {iterations}", end="")
+            print(f"\rIteration: {done + 1} / {iterations}", end="")
+        clean, *state = iterate(data, state, iterations=count)
 
+    if verbose:
+        print()
+
+    return SolveResult(clean=clean, iterations=iterations)
+
+
+def _iterate_in_bands(
+    iterate: Callable[..., list[torch.Tensor]],
+    reach: int,
+    data: torch.Tensor,
+    state: list[torch.Tensor],
+    *,
+    iterations: int,
+) -> list[torch.Tensor]:
+    """Return the same as iterate, from one band of rows after another."""
+    height = data.shape[1]
+    # More rows on both sides make up for the open borders of a band.
+    margin = reach * iterations
+    result = [torch.empty_like(data) for _ in range(1 + len(state))]
+    for start in range(0, height, BAND_ROWS):
+        stop = min(start + BAND_ROWS, height)
+        first = max(0, start - margin)
+        band = slice(first, min(height, stop + margin))
+        parts = [part[:, band].clone() for part in state]
+        after = iterate(data[:, band], parts, iterations=iterations)
+        for whole, part in zip(result, after):
+            whole[:, start:stop] = part[:, start - first : stop - first]
+    return result
+
+
+def _iterate(
+    data: torch.Tensor,
+    state: list[torch.Tensor],
+    *,
+    directions: tuple[int, ...],
+    grad_clip: torch.Tensor | float,
+    sparse_clip: torch.Tensor | float,
+    tau: float,
+    sigma: float,
+    stripe_sigma: float,
+    iterations: int,
+    proj: bool,
+) -> list[torch.Tensor]:
+    """Return the clean image and the state after these iterations."""
+    count = len(directions)
+    grad_row, grad_col = state[:2]
+    stripes, along_dual, sparse_dual, pulls, last_pulls = (
+        state[first : first + count] for first in range(2, len(state), count)
+    )
+    clean, scratch = torch.empty_like(data), torch.empty_like(data)
+    for _ in range(iterations):
         rest = data
         for stripe, pull, last_pull in zip(stripes, pulls, last_pulls):
             stripe.add_(pull, alpha=2 * tau).sub_(last_pull, alpha=tau)
@@ -86,11 +164,16 @@ def solve_pdhg(
             total.add_(pull)
         for pull in pulls:
             pull.sub_(total, alpha=1 / (len(pulls) + 1))
-
-    if verbose:
-        print()
-
-    return SolveResult(clean=clean, iterations=iterations)
+    return [
+        clean,
+        grad_row,
+        grad_col,
+        *stripes,
+        *along_dual,
+        *sparse_dual,
+        *pulls,
+        *last_pulls,
+    ]
 
 
 def _match_batch(mu: torch.Tensor | float, data: torch.Tensor) -> torch.Tensor | float:

@@ -13,8 +13,9 @@ import cv2
 import numpy as np
 
 from .analysis import measure_quantile
+from .angles import score_angles
 from .constants import EPS, NORMAL_MAD_SCALE
-from .lines import locate_pixels, make_upright, score_angles, undo_upright
+from .geometry import locate_pixels, make_upright, undo_upright
 
 # Distances to both sides in pixels.
 WIDTHS = (3, 6, 12)
@@ -183,7 +184,15 @@ def _fit_along(blocks: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
 def _measure_blocks(steps: np.ndarray) -> np.ndarray:
     """Return the median of each block, or NaN where the line leaves the image."""
     blocks = np.array_split(steps, len(steps) // BLOCK_LENGTH)
-    return np.stack([np.median(block, axis=0) for block in blocks])
+    return np.stack([_measure_median(block) for block in blocks])
+
+
+def _measure_median(block: np.ndarray) -> np.ndarray:
+    """Return the same as np.median of the columns, which is slower."""
+    ordered = np.sort(block, axis=0)
+    median = (ordered[(len(block) - 1) // 2] + ordered[len(block) // 2]) / 2
+    # NaN comes last.
+    return np.where(np.isnan(ordered[-1]), np.nan, median).astype(block.dtype)
 
 
 def _grow_gap(upright: np.ndarray, first: int, last: int) -> tuple[int, int]:

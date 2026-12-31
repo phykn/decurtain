@@ -5,11 +5,14 @@ so the sum of these steps is the brightness of the stripes alone. The lines may 
 out: their slope changes evenly from the left to the right side.
 """
 
+from functools import partial
+
 import cv2
 import numpy as np
 
 from .analysis import measure_quantile
 from .constants import EPS, NORMAL_MAD_SCALE
+from .parallel import run_parallel
 
 # Along shorter lines, a few pores in a row look like a stripe.
 MIN_LINE_LENGTH = 640
@@ -28,6 +31,8 @@ MIN_BORDER = 16
 # Reduction of the image, step in degrees and number of steps to each side.
 FIT_STAGES = ((4, 1.0, 2), (4, 0.5, 1), (2, 0.25, 1), (1, 0.12, 1), (1, 0.06, 1))
 FIT_ROUNDS = 3
+# Rows whose lines are located at once, so that they stay in the CPU cache.
+CACHED_ROWS = 64
 
 
 def remove_whole_lines(
@@ -73,14 +78,11 @@ def _estimate_by_parts(values: np.ndarray, left: float, right: float) -> np.ndar
 def _estimate_stripes(values: np.ndarray, left: float, right: float) -> np.ndarray:
     steps = _get_steps(values, 1)
     widest = WIDEST_STRIPE * len(values)
-    power, spectrum, band, size = _measure_lines(steps, left, right, widest)
-    scene = np.max(
-        [
-            _measure_lines(steps, left + side, right + side, widest)[0]
-            for side in SIDE_ANGLES
-        ],
-        axis=0,
+    (power, spectrum, band, size), *others = run_parallel(
+        lambda side: _measure_lines(steps, left + side, right + side, widest),
+        (0.0, *SIDE_ANGLES),
     )
+    scene = np.max([other[0] for other in others], axis=0)
     gain = np.clip(1.0 - scene / np.maximum(power, EPS**2), 0.0, 1.0)
     stripes = np.fft.irfft(spectrum * gain[band], size)
 
@@ -106,7 +108,8 @@ def _have_fine_stripes(steps: np.ndarray, left: float, right: float) -> bool:
         typical, is_long = _measure_steps(followed)
         return float(np.median(np.abs(typical[is_long])))
 
-    return measure(0.0) > MIN_MEDIAN_STEP * max(map(measure, SIDE_ANGLES))
+    along, *others = run_parallel(measure, (0.0, *SIDE_ANGLES))
+    return along > MIN_MEDIAN_STEP * max(others)
 
 
 def _fit_angles(
@@ -119,17 +122,31 @@ def _fit_angles(
         steps = _get_steps(values, reduction)
         limit = MAX_STEP * measure_quantile(np.abs(steps), 0.5) / NORMAL_MAD_SCALE
         steps = np.clip(steps, -limit, limit)
-        offsets = np.deg2rad(stride) * np.arange(-reach, reach + 1)
+        start, unit = best, float(np.deg2rad(stride))
+        score = partial(_score_trial, steps, start, unit)
+        offsets = range(-reach, reach + 1)
+        middle, scores = (0, 0), {}
         for _ in range(FIT_ROUNDS):
-            trials = [(best[0] + i, best[1] + j) for i in offsets for j in offsets]
-            scores = [
-                np.sum(np.nan_to_num(_follow_lines(steps, *trial)).mean(axis=0) ** 2)
-                for trial in trials
-            ]
-            last, best = best, trials[int(np.argmax(scores))]
-            if best == last:
+            trials = [(middle[0] + i, middle[1] + j) for i in offsets for j in offsets]
+            new = [trial for trial in trials if trial not in scores]
+            scores.update(zip(new, run_parallel(score, new)))
+            last, middle = middle, max(trials, key=scores.__getitem__)
+            if middle == last:
                 break
+        best = tuple(side + unit * offset for side, offset in zip(start, middle))
     return best
+
+
+def _score_trial(
+    steps: np.ndarray,
+    start: tuple[float, float],
+    unit: float,
+    trial: tuple[int, int],
+) -> float:
+    """Score the angles that lie this many units from the start."""
+    pair = [side + unit * offset for side, offset in zip(start, trial)]
+    followed = _follow_lines(steps, *pair, outside=0.0)
+    return float(np.sum(followed.mean(axis=0) ** 2))
 
 
 def _get_steps(values: np.ndarray, reduction: int) -> np.ndarray:
@@ -164,15 +181,22 @@ def _follow_lines(
     left: float,
     right: float,
     stride: int = 1,
+    outside: float = np.nan,
 ) -> np.ndarray:
-    """Return the steps with one line in each column, and NaN outside of the image."""
+    """Return the steps with one line in each column, and a value outside the image."""
     height, width = steps.shape
     shape = (height, width + 1)
     rows, slope, change, margin = _get_geometry(shape, left, right)
     lines = np.arange(-margin, width + 1 + margin, stride)
-    cols = np.rint(lines + rows * (slope + change * lines)).astype(np.int32)
-    followed = np.take_along_axis(steps, np.clip(cols, 0, width - 1), axis=1)
-    followed[(cols < 0) | (cols >= width)] = np.nan
+    slopes = slope + change * lines
+    followed = np.empty((height, lines.size), steps.dtype)
+    for start in range(0, height, CACHED_ROWS):
+        part = slice(start, start + CACHED_ROWS)
+        cols = np.rint(lines + rows[part] * slopes).astype(np.int32)
+        is_outside = (cols < 0) | (cols >= width)
+        np.clip(cols, 0, width - 1, out=cols)
+        followed[part] = np.take_along_axis(steps[part], cols, axis=1)
+        followed[part][is_outside] = outside
     return followed
 
 
@@ -184,8 +208,9 @@ def _measure_steps(followed: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     middle = np.maximum(lengths - 1, 0) // 2
     typical = (ordered[middle, cols] + ordered[lengths // 2, cols]) / 2
     rest = followed - typical
-    limit = MAX_STEP * np.nanmedian(np.abs(rest)) / NORMAL_MAD_SCALE
-    is_near = np.abs(rest) <= limit
+    distance = np.abs(rest)
+    usual = measure_quantile(distance[np.isfinite(distance)], 0.5)
+    is_near = distance <= MAX_STEP * usual / NORMAL_MAD_SCALE
     typical += np.where(is_near, rest, 0.0).sum(axis=0) / np.maximum(
         is_near.sum(axis=0), 1
     )
